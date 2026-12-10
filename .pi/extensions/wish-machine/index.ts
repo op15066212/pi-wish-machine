@@ -22,16 +22,20 @@ function snapshot(cwd) {
 }
 
 function render(cwd) {
-  const { state, verdict, chain } = snapshot(cwd);
+  const { events, state, verdict, chain } = snapshot(cwd);
   if (!state.wishes.length) return "还没有愿望。用 /wish <原话> 登记一条。";
   const lines = [];
-  // 每个愿望：先用可废止收敛算出「当前纯净愿望」，被取代的原话保留但标出来。
+  // 只详细展开「当前活跃愿望」；历史愿望各占一行，避免账本越看越长。
+  // 没有 mode（例如只用工具登记、没走 /wish）时，退化为「最近一个愿望」当活跃的。
+  const active = currentMode(events)?.rootId ?? state.wishes.at(-1)?.rootId ?? null;
   const groups = new Map();
   for (const w of state.wishes) {
     const key = w.rootId ?? w.id;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(w);
   }
+  const history = [...groups.keys()].filter((k) => k !== active);
+  for (const k of history) groups.delete(k);
   for (const [rootId, ws] of groups) {
     const { pure, revoked } = pureWish(ws);
     lines.push("愿望（逐字原话，共 " + ws.length + " 句；生效 " + pure.length + " 句）：");
@@ -65,6 +69,7 @@ function render(cwd) {
     }
   }
   lines.push("判定：" + verdict.verdict + "（held " + verdict.held.length + " / undecided " + verdict.undecided.length + "）");
+  if (history.length) lines.push("历史愿望（不参与当前判定）：" + history.join("、"));
   lines.push("账本：" + chain.count + " 条" + (chain.ok ? "，哈希链自检通过" : "，哈希链断开在第 " + chain.at + " 条"));
   return lines.join("\n");
 }
