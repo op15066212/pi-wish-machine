@@ -29,7 +29,7 @@
     ]
   },
   "dependencies": {
-    "@tuprolog/arg2p": "^0.18.1"
+    "@tuprolog/arg2p": "^0.26.15"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"
@@ -39,5 +39,8 @@
     "load": "pi --no-extensions -e ./.pi/extensions/wish-machine/index.ts --list-models __wish_load_check__"
   },
   "author": "op15066212",
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "jiti": "^2.7.0"
+  }
 }
