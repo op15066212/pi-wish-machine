@@ -132,7 +132,6 @@ pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
 ```
 
 - **默认是补充**（`relation: refines`）：两句都生效，拼接成唯一原文。
-- **默认是补充**（`relation: refines`）：两句都生效，拼接成唯一原文。
 - **改口由模型调用 `wish_amend({supersedes})`**：它读账本上的 `[1] [2]`，传编号或原文片段（`"整理桌面"`）。那句退出求解原文，但**仍留在账本里可查**，废止可连续叠加。
 - 用户不需要记 id 或编号——那是给模型看的；用户只说一句自然语言。
 - 求解原文永远逐字，不重写、不摘要、不美化；拼接只加分隔，不改字。
@@ -146,6 +145,7 @@ pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
 | `wish_evidence` | 给解释记证据：必须带 `command` 与 `rc`；`kind=external` 且 `rc=0` 才算支持 |
 | `wish_revise` | 撤回解释或证据，**必须带理由**，依赖它的结论自动失效 |
 | `wish_confirm` | 补完话后旧解释变 stale；如果它仍成立，用它重新绑定当前求解原文，重新参与判定 |
+| `wish_amend` | 把用户刚说的一句追加到当前愿望；带 `supersedes`（编号或原文片段）表示改口，那句退出求解原文但留在账本 |
 | `wish_status` | 读当前账本、判定与哈希链状态 |
 
 账本落在 `<cwd>/.pi/wish-machine/state.jsonl`，只追加、带哈希链：改动任何一条，`wish_status` 会指到第几行对不上。
