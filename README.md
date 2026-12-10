@@ -108,7 +108,6 @@ pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
 /wish 帮我把桌面整理一下              # 开始：登记原话（进账本，不执行）
 /wish --tokens 500 帮我把桌面整理一下  # 同一条，带预算
 /wish amend 只动图片和文档            # 追加补充：原话不删，两句都生效
-/wish amend 只动图片和文档            # 追加补充：原话不删，两句都生效
 /wish status                          # 报告当前愿望与进展
 /wish pause   (别名 /wish off)         # 暂停，不再续跑
 /wish resume  (别名 /wish on)          # 恢复
