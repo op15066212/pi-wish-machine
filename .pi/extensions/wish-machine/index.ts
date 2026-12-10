@@ -92,57 +92,64 @@ export default function wishMachine(pi: ExtensionAPI) {
       const setMode = (next) => {
         append(file, "mode", { ...next, at: new Date().toISOString() });
       };
+      // 只在有 TUI 时提示；RPC / print 模式完全静默，不弹任何东西打扰使用者。
+      const say = (t, level = "info") => {
+        if (ctx.hasUI) ctx.ui.notify(t, level);
+      };
 
       if (!rest) {
-        ctx.ui.notify(render(ctx.cwd) + "\n模式：" + mode.mode + (mode.tokenBudget ? "，预算 " + mode.tokenBudget + " tokens" : ""), "info");
+        const text =
+          render(ctx.cwd) + "\n模式：" + mode.mode + (mode.tokenBudget ? "，预算 " + mode.tokenBudget + " tokens" : "");
+        say(text, "info");
+        // 命令的返回值会被 pi 丢弃（await command.handler(...) 不取返回），真正给 RPC 的只有工具。
         return;
       }
 
       switch (head) {
         case "status": {
-          ctx.ui.notify(
+          // 同时 notify（TUI）与 return（RPC / print 模式拿得到文本）。
+          const text =
             render(ctx.cwd) +
-              "\n模式：" + mode.mode +
-              (mode.tokenBudget ? "，预算 " + mode.tokenBudget : "") +
-              "\n续跑轮数：" + (mode.turns ?? 0),
-            "info",
-          );
+            "\n模式：" + mode.mode +
+            (mode.tokenBudget ? "，预算 " + mode.tokenBudget : "") +
+            "\n续跑轮数：" + (mode.turns ?? 0);
+          say(text, "info");
           return;
         }
         case "pause":
         case "off": {
           if (mode.mode !== "active") {
-            ctx.ui.notify("当前没有进行中的愿望（模式：" + mode.mode + "）。", "warn");
+            say("当前没有进行中的愿望（模式：" + mode.mode + "）。", "warn");
             return;
           }
           setMode({ mode: "paused", wishId: mode.wishId, rootId: mode.rootId, tokenBudget: mode.tokenBudget, turns: mode.turns ?? 0 });
-          ctx.ui.notify("已暂停：" + mode.wishId + "。账本保留，/wish resume 继续。", "info");
+          say("已暂停：" + mode.wishId + "。账本保留，/wish resume 继续。", "info");
           return;
         }
         case "resume":
         case "on": {
           if (mode.mode !== "paused") {
-            ctx.ui.notify("没有可恢复的愿望（模式：" + mode.mode + "）。", "warn");
+            say("没有可恢复的愿望（模式：" + mode.mode + "）。", "warn");
             return;
           }
           setMode({ mode: "active", wishId: mode.wishId, rootId: mode.rootId, tokenBudget: mode.tokenBudget, turns: mode.turns ?? 0 });
-          ctx.ui.notify("已恢复：" + mode.wishId + "。", "info");
+          say("已恢复：" + mode.wishId + "。", "info");
           return;
         }
         case "clear":
         case "stop": {
           setMode({ mode: "cleared", wishId: mode.wishId ?? null, rootId: mode.rootId ?? null });
-          ctx.ui.notify("已清除当前愿望与待续跑。账本仍保留，可用 /wish status 查历史。", "info");
+          say("已清除当前愿望与待续跑。账本仍保留，可用 /wish status 查历史。", "info");
           return;
         }
         case "amend":
         case "add": {
           if (!body) {
-            ctx.ui.notify("用法：/wish amend [--tokens N] <补充或更正的原话>", "warn");
+            say("用法：/wish amend [--tokens N] <补充或更正的原话>", "warn");
             return;
           }
           if (mode.mode === "idle" || mode.mode === "cleared") {
-            ctx.ui.notify("没有可编辑的愿望，先 /wish <原话>。", "warn");
+            say("没有可编辑的愿望，先 /wish <原话>。", "warn");
             return;
           }
           const sup = /--supersede\s+(\S+)/.exec(String(args ?? ""));
@@ -159,7 +166,7 @@ export default function wishMachine(pi: ExtensionAPI) {
           append(file, "wish", wish);
           const budget = tokens(args) ?? mode.tokenBudget;
           setMode({ mode: "active", wishId: wish.id, rootId: wish.rootId, tokenBudget: budget, turns: mode.turns ?? 0 });
-          ctx.ui.notify(
+          say(
             (sup ? "已追加并废止 " + sup[1] : "已追加补充 ") + "：" + wish.id + "（所有原话都保留在账本里）。",
             "info",
           );
@@ -172,7 +179,7 @@ export default function wishMachine(pi: ExtensionAPI) {
           const wish = { id, rootId: id, raw, at: new Date().toISOString() };
           append(file, "wish", wish);
           setMode({ mode: "active", wishId: wish.id, rootId: wish.rootId, tokenBudget: budget, turns: 0 });
-          ctx.ui.notify(
+          say(
             "已开始愿望 " + wish.id + "：「" + raw + "」" + (budget ? "（预算 " + budget + "）" : "") +
               "\n下一步：wish_explain 提候选解释 → wish_evidence 记外部证据（命令+rc+产物）。",
             "info",

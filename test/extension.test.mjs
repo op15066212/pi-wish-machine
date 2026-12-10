@@ -26,7 +26,7 @@ async function load() {
 
 function ctxFor(cwd) {
   const notes = [];
-  return { cwd, ui: { notify: (m) => notes.push(m) }, notes };
+  return { cwd, hasUI: true, ui: { notify: (m) => notes.push(m) }, notes };
 }
 
 test("扩展注册了全部工具、命令与两个事件钩子", async () => {
@@ -159,7 +159,7 @@ async function cmdCtx() {
   const { commands } = await load();
   const cwd = mkdtempSync(join(tmpdir(), "wish-cmd-"));
   const notes = [];
-  const ctx = { cwd, ui: { notify: (m) => notes.push(String(m)) } };
+  const ctx = { cwd, hasUI: true, ui: { notify: (m) => notes.push(String(m)) } };
   const run = (args) => commands.get("wish").handler(args, ctx);
   return { run, notes, cwd };
 }

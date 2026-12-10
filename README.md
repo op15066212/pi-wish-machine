@@ -99,6 +99,21 @@ pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
 
 判定不是自评：把解释与证据编成 ASPIC+ 理论，由 Arg2P 算 `labellings`（`in` / `out` / `und`）。两条互斥解释各有一条支持规则时，引擎给 `und` —— 这正是「同级冲突不把任何一方当成已证」。
 
+## RPC 模式（没有 TUI 时）
+
+命令只改状态，**不返回文本**——pi 调用 `await command.handler(args, ctx)` 时丢弃返回值，这是宿主行为，扩展改不了。所以：
+
+- 读状态用工具 `wish_status`（或直接看账本 `.pi/wish-machine/state.jsonl`）。
+- 命令在 `ctx.hasUI` 为假时**完全静默**，不弹通知、不抢焦点。
+- 实测（in-process，无模型调用）：
+
+\`\`\`text
+session.prompt("/wish 帮我把桌面整理一下")
+→ .pi/wish-machine/state.jsonl:
+   事件 wish {"rootId":"w_d018a440","raw":"帮我把桌面整理一下"}
+   事件 mode {"mode":"active","wishId":"w_d018a440"}
+\`\`\`
+
 ## 配置
 
 与 pi-goal 的 \`pi-goal.json\` 同构，放在 agent 目录：\`C:\\Users\\<you>\\.pi\\agent\\pi-wish.json\`。没有这个文件就用默认值；写坏了不崩，报 \`invalid\` 并继续用默认值。
