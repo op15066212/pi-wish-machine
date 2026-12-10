@@ -32,13 +32,15 @@
 ## 安装
 
 ```sh
-# 作为 pi 包（推荐）
-pi install npm:pi-wish-machine
+# 从仓库装（本地路径安装，pi 会记住并每次启动加载）
+git clone https://github.com/op15066212/pi-wish-machine
+pi install ./pi-wish-machine
 
-# 或从仓库直接加载
-git clone https://github.com/<you>/pi-wish-machine
+# 不安装、只在一次会话里试
 pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
 ```
+
+装完重启 pi（或 `/reload`），`wish_record` 等 5 个工具和 `/wish` 命令才出现。
 
 运行时依赖只有 `@tuprolog/arg2p`（ASPIC+ 引擎，npm 安装时自动拉取）。
 
