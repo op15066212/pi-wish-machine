@@ -33,7 +33,7 @@ test("扩展注册了全部工具、命令与两个事件钩子", async () => {
   const { tools, commands, events } = await load();
   assert.deepEqual(
     [...tools.keys()].sort(),
-    ["wish_evidence", "wish_explain", "wish_record", "wish_revise", "wish_status"],
+    ["wish_confirm", "wish_evidence", "wish_explain", "wish_record", "wish_revise", "wish_status"],
   );
   assert.ok(commands.has("wish"));
   assert.ok(events.has("before_agent_start"));
@@ -259,5 +259,73 @@ test("原文一变，基于旧原文的解释变 stale，判定回退（不删�
   assert.match(after.content[0].text, /判定：unresolved/, "旧解释不再自动生效");
   const exs = read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "explanation");
   assert.equal(exs.length, 1, "stale 不等于删除");
+});
+
+
+test("stale 的解释可以 wish_confirm 重新确认，回到 held；不改历史", async () => {
+  const { run, cwd } = await cmdCtx();
+  const { tools } = await load();
+  const ctx = { cwd, hasUI: true, ui: { notify: () => {} } };
+
+  await run("整理桌面");
+  const w = read(join(cwd, ".pi/wish-machine/state.jsonl")).find((e) => e.kind === "wish").payload;
+  const h = await tools.get("wish_explain").execute("1", { wishId: w.rootId, text: "按类型归档" }, null, null, ctx);
+  await tools.get("wish_evidence").execute(
+    "2",
+    { explanationId: h.details.explanation.id, kind: "external", command: "mkdir out", rc: 0, artifact: "out/" },
+    null,
+    null,
+    ctx,
+  );
+  assert.match((await tools.get("wish_status").execute("3", {}, null, null, ctx)).content[0].text, /判定：held/);
+
+  await run("amend 只动图片");
+  assert.match((await tools.get("wish_status").execute("4", {}, null, null, ctx)).content[0].text, /判定：unresolved/);
+
+  const cf = await tools.get("wish_confirm").execute("5", { explanationId: h.details.explanation.id }, null, null, ctx);
+  assert.equal(cf.details.ok, true);
+  const after = (await tools.get("wish_status").execute("6", {}, null, null, ctx)).content[0].text;
+  assert.match(after, /判定：held/, "确认后重新参与判定");
+
+  const ledger = read(join(cwd, ".pi/wish-machine/state.jsonl"));
+  assert.equal(ledger.filter((e) => e.kind === "explanation").length, 1, "没有新建解释，只追加确认");
+  assert.equal(ledger.filter((e) => e.kind === "confirmation").length, 1);
+
+  const nothing = await tools.get("wish_confirm").execute("7", { explanationId: "h_nope" }, null, null, ctx);
+  assert.equal(nothing.details.ok, false);
+});
+
+
+test("续跑：paused 不续跑；无进展到上限就收场；有进展才继续", async () => {
+  const { run, cwd } = await cmdCtx();
+  const { tools, events } = await load();
+  const ctx = { cwd, hasUI: true, ui: { notify: () => {} } };
+  const settle = events.get("agent_before_settle");
+
+  await run("整理桌面");
+  const w = read(join(cwd, ".pi/wish-machine/state.jsonl")).find((e) => e.kind === "wish").payload;
+  await tools.get("wish_explain").execute("1", { wishId: w.rootId, text: "按类型归档" }, null, null, ctx);
+
+  // 第一次 settle：有活跃愿望、无 held → 继续
+  const first = await settle({ entries: [] }, ctx);
+  assert.equal(first?.continue, true, "第一轮应继续");
+
+  // 一直不产生新事件：到 noProgressTurns=6 时应收场
+  let last;
+  for (let i = 0; i < 8; i += 1) last = await settle({ entries: [] }, ctx);
+  assert.equal(last, undefined, "连续无进展后应停止续跑");
+
+  const mode = read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "mode").at(-1);
+  assert.equal(mode.payload.mode, "paused", "到上限后自动暂停");
+
+  // 暂停状态下永不续跑
+  assert.equal(await settle({ entries: [] }, ctx), undefined);
+
+  // 恢复后，若每轮都有新进展，就继续
+  await run("on");
+  const h2 = await tools.get("wish_explain").execute("2", { wishId: w.rootId, text: "只删临时文件", about: "method", value: "cleanup" }, null, null, ctx);
+    // 恢复后加一条新解释但还没有证据 → 仍未 held → 应继续
+  const resumed = await settle({ entries: [] }, ctx);
+  assert.equal(resumed?.continue, true, "有进展但未 held，应继续");
 });
 

@@ -303,6 +303,35 @@ export default function wishMachine(pi: ExtensionAPI) {
   });
 
   pi.registerTool({
+    name: "wish_confirm",
+    label: "Confirm Explanation",
+    description:
+      "After the user adds or changes something, an explanation becomes stale. If it still holds, call this to rebind it to the current solve-text: it takes part in judging again. It does not rewrite history, it appends one confirmation.",
+    parameters: Type.Object({
+      explanationId: Type.String({ description: "The stale explanation to rebind." }),
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const state = reduce(read(stateFile(ctx.cwd)));
+      const ex = state.explanations.find((x) => x.id === params.explanationId);
+      if (!ex) {
+        return { content: [{ type: "text", text: "找不到这条解释：" + params.explanationId }], details: { ok: false } };
+      }
+      const basedOn = currentHashes(state.wishes).get(ex.wishId) ?? null;
+      append(stateFile(ctx.cwd), "confirmation", {
+        id: newId("f"),
+        explanationId: ex.id,
+        basedOn,
+        at: new Date().toISOString(),
+      });
+      return {
+        content: [{ type: "text", text: "已重新确认 " + ex.id + "，绑定当前求解原文 " + (basedOn ?? "（无）") }],
+        details: { ok: true, basedOn },
+      };
+    },
+  });
+
+  pi.registerTool({
+
     name: "wish_revise",
     label: "Revise Wish Ledger",
     description:
@@ -361,6 +390,7 @@ export default function wishMachine(pi: ExtensionAPI) {
   // 无人值守：这一轮要结束前，判断该不该继续。
   // 有界（元理论：两轮无新证据即收场）——连续两次 settle 没有新增愿望/解释/证据，就不再续跑。
   pi.on("agent_before_settle", async (event, ctx) => {
+    const { state, verdict } = snapshot(ctx.cwd);
     if (!state.wishes.length) return undefined;
     const events = read(stateFile(ctx.cwd));
     const mode = currentMode(events);

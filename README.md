@@ -136,6 +136,7 @@ pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
 | `wish_explain` | 为愿望提出一条候选解释；同一 `about` 配不同 `value` 表示互斥 |
 | `wish_evidence` | 给解释记证据：必须带 `command` 与 `rc`；`kind=external` 且 `rc=0` 才算支持 |
 | `wish_revise` | 撤回解释或证据，**必须带理由**，依赖它的结论自动失效 |
+| `wish_confirm` | 补完话后旧解释变 stale；如果它仍成立，用它重新绑定当前求解原文，重新参与判定 |
 | `wish_status` | 读当前账本、判定与哈希链状态 |
 
 账本落在 `<cwd>/.pi/wish-machine/state.jsonl`，只追加、带哈希链：改动任何一条，`wish_status` 会指到第几行对不上。
@@ -189,7 +190,7 @@ session.prompt("/wish 帮我把桌面整理一下")
 | requireArtifact | 外部证据是否必须带产物路径 | true |
 | retryUsageLimits | 用量上限命中后是否重试 | false |
 
-上下限是硬约束：automaticTurns 到数后本段愿望自动转 paused，不会无限跑。
+上下限是硬约束：`automaticTurns` 到数后本段愿望自动转 `paused`，不会无限跑；`noProgressTurns` 到数同样自动暂停。两者都是**真的会停**：测试里连续 8 次无新事件，第 6 次就不再续跑，且账本最后一条 `mode` 是 `paused`。
 
 ## 注入的提示词（最终版，逐字）
 
