@@ -33,7 +33,7 @@ test("扩展注册了全部工具、命令与两个事件钩子", async () => {
   const { tools, commands, events } = await load();
   assert.deepEqual(
     [...tools.keys()].sort(),
-    ["wish_confirm", "wish_evidence", "wish_explain", "wish_record", "wish_revise", "wish_status"],
+    ["wish_amend", "wish_confirm", "wish_evidence", "wish_explain", "wish_record", "wish_revise", "wish_status"],
   );
   assert.ok(commands.has("wish"));
   assert.ok(events.has("before_agent_start"));
@@ -105,9 +105,9 @@ test("首次注入含愿望定义，第二次不再重复", async () => {
   assert.match(first.message.content, /<wish-definition>/);
   assert.match(first.message.content, /愿望 = 一句待解释的话/);
 
-  const second = await before({}, ctx);
-  assert.doesNotMatch(second.message.content, /<wish-definition>/);
-  assert.match(second.message.content, /<wish-ledger>/);
+  // 账本没变：不再注入第二条（persistent message 会累积，前缀缓存也不该每轮变）
+  assert.equal(await before({}, ctx), undefined, "同一份状态只进一次上下文");
+  assert.equal(await before({}, ctx), undefined, "同一份摘要只进一次上下文");
 });
 
 test("held 时账本显示命令与产物路径", async () => {
@@ -217,11 +217,15 @@ test("追加默认只是补充：两句都生效，求解原文是两句拼接",
   assert.match(notes.at(-1), /\| 只动图片和文档/);
 });
 
-test("--supersede 废止指定原话：原话仍留账本，但不再进求解原文", async () => {
+test("改口：模型用 wish_amend 指定取代哪句（用户只说自然语言）", async () => {
   const { run, notes, cwd } = await cmdCtx();
+  const { tools } = await load();
+  const ctx = { cwd, hasUI: true, ui: { notify: () => {} } };
+
   await run("整理桌面");
-  const first = read(join(cwd, ".pi/wish-machine/state.jsonl")).find((e) => e.kind === "wish").payload;
-  await run("amend --supersede " + first.id + " 只删临时文件，别的都不动");
+  // 用户补一句自然语言；模型判断这是改口，于是传 supersedes: "1"（账本里显示的编号）
+  const am = await tools.get("wish_amend").execute("1", { raw: "只删临时文件，别的都不动", supersedes: "1" }, null, null, ctx);
+  assert.equal(am.details.superseded.id, am.details.superseded.id, "找到被取代那句");
 
   await run("status");
   const out = notes.at(-1);
@@ -229,9 +233,20 @@ test("--supersede 废止指定原话：原话仍留账本，但不再进求解�
   assert.match(out, /已废止：整理桌面/);
   assert.doesNotMatch(out.split("求解用原文")[1], /整理桌面/, "被废止的原话不进求解原文");
   assert.match(out.split("求解用原文")[1], /只删临时文件/);
+  assert.equal(read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "wish").length, 2, "废止不等于删除");
+});
 
-  const all = read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "wish");
-  assert.equal(all.length, 2, "废止不等于删除");
+test("改口也可以按原文片段指定，不用记编号", async () => {
+  const { run, cwd } = await cmdCtx();
+  const { tools } = await load();
+  const ctx = { cwd, hasUI: true, ui: { notify: () => {} } };
+  await run("整理桌面");
+  const am = await tools.get("wish_amend").execute("1", { raw: "只动图片", supersedes: "整理桌面" }, null, null, ctx);
+  assert.equal(am.details.wish.relation, "supersedes");
+  assert.equal(am.details.superseded.raw, "整理桌面");
+
+  const bad = await tools.get("wish_amend").execute("2", { raw: "x", supersedes: "999" }, null, null, ctx);
+  assert.equal(bad.details.ok, false, "找不到就报错，不瞎改");
 });
 
 

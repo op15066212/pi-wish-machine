@@ -3,7 +3,7 @@ import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox";
 import { join } from "node:path";
 import { append, read, verify } from "../../../lib/ledger.mjs";
-import { currentHashes, judge, pureWish, reduce, resolveText } from "../../../lib/wish.mjs";
+import { currentHashes, judge, pureWish, reduce, resolveText, resolveHash } from "../../../lib/wish.mjs";
 import { addConstraint, constraintBlock, effectiveConstraints } from "../../../lib/constraint.mjs";
 import { currentMode } from "../../../lib/mode.mjs";
 import { loadSettings } from "../../../lib/config.mjs";
@@ -20,6 +20,16 @@ function snapshot(cwd) {
   const state = reduce(events);
   const verdict = judge(state);
   return { events, chain, state, verdict };
+}
+
+// 用编号而不是 id：账本里显示 [1] [2]，命令里就说 1、2——没人记得住 w_a1b2c3d4。
+function nthWish(state, n) {
+  const idx = Number(String(n).trim());
+  if (!Number.isInteger(idx) || idx < 1) return null;
+  const activeRoot = state.wishes.at(-1)?.rootId ?? null;
+  const ws = state.wishes.filter((w) => (w.rootId ?? w.id) === activeRoot);
+  const { pure } = pureWish(ws);
+  return pure[idx - 1] ?? null;
 }
 
 function render(cwd) {
@@ -95,7 +105,9 @@ export default function wishMachine(pi: ExtensionAPI) {
       const rest = String(args ?? "").replace(/--tokens\s+\d+/g, "").trim();
       const [head, ...tail] = rest.split(/\s+/);
       const body = tail.join(" ").trim();
-      const mode = currentMode(read(file)) ?? { mode: "idle" };
+      const events0 = read(file);
+      const state = reduce(events0);
+      const mode = currentMode(events0) ?? { mode: "idle" };
 
       const setMode = (next) => {
         append(file, "mode", { ...next, at: new Date().toISOString() });
@@ -103,6 +115,29 @@ export default function wishMachine(pi: ExtensionAPI) {
       // 只在有 TUI 时提示；RPC / print 模式完全静默，不弹任何东西打扰使用者。
       const say = (t, level = "info") => {
         if (ctx.hasUI) ctx.ui.notify(t, level);
+      };
+
+      // 追加一句原话：relation=refines 只是补充，supersedes 则废止 corrects 指向的那句。
+      const addWish = ({ raw, relation, corrects, note }) => {
+        const id = newId("w");
+        const wish = {
+          id,
+          rootId: mode.rootId ?? mode.wishId ?? id,
+          raw,
+          relation,
+          corrects,
+          at: new Date().toISOString(),
+        };
+        append(file, "wish", wish);
+        setMode({
+          mode: "active",
+          wishId: wish.id,
+          rootId: wish.rootId,
+          tokenBudget: tokens(args) ?? mode.tokenBudget,
+          turns: mode.turns ?? 0,
+        });
+        if (note) say(note + " " + id + "（所有原话都保留在账本里）。", "info");
+        return wish;
       };
 
       if (!rest) {
@@ -176,6 +211,7 @@ export default function wishMachine(pi: ExtensionAPI) {
           say(effective.length ? effective.map((c) => c.id + "  " + c.raw).join("\n") : "没有生效的约束。");
           return;
         }
+        // amend：只是补充，旧话继续生效。
         case "amend":
         case "add": {
           if (!body) {
@@ -183,27 +219,10 @@ export default function wishMachine(pi: ExtensionAPI) {
             return;
           }
           if (mode.mode === "idle" || mode.mode === "cleared") {
-            say("没有可编辑的愿望，先 /wish <原话>。", "warn");
+            say("没有可承接的愿望，先 /wish <原话>。", "warn");
             return;
           }
-          const sup = /--supersede\s+(\S+)/.exec(String(args ?? ""));
-          const raw2 = body.replace(/--supersede\s+\S+/g, "").trim();
-          const wish = {
-            id: newId("w"),
-            rootId: mode.rootId ?? mode.wishId ?? null,
-            raw: raw2,
-            // 默认只是补充（refines，旧话继续生效）；显式 --supersede <id> 才废止那句。
-            relation: sup ? "supersedes" : "refines",
-            corrects: sup ? sup[1] : (mode.wishId ?? null),
-            at: new Date().toISOString(),
-          };
-          append(file, "wish", wish);
-          const budget = tokens(args) ?? mode.tokenBudget;
-          setMode({ mode: "active", wishId: wish.id, rootId: wish.rootId, tokenBudget: budget, turns: mode.turns ?? 0 });
-          say(
-            (sup ? "已追加并废止 " + sup[1] : "已追加补充 ") + "：" + wish.id + "（所有原话都保留在账本里）。",
-            "info",
-          );
+          addWish({ raw: body, relation: "refines", corrects: mode.wishId ?? null });
           return;
         }
         default: {
@@ -331,6 +350,65 @@ export default function wishMachine(pi: ExtensionAPI) {
   });
 
   pi.registerTool({
+    name: "wish_amend",
+    label: "Amend Wish",
+    description:
+      "Append what the user just said to the current wish, verbatim. Use supersedes when the new words change what the wish means (改口): pass the number shown in the ledger ([1], [2]) or a distinctive fragment of the old line; that line then leaves the solve-text but stays in the ledger. Leave supersedes out when the words only add to it.",
+    parameters: Type.Object({
+      raw: Type.String({ description: "The user's words, verbatim." }),
+      supersedes: Type.Optional(
+        Type.String({ description: "Which earlier line this replaces: its number as shown in the ledger, or a distinctive fragment of it." }),
+      ),
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const file = stateFile(ctx.cwd);
+      const state = reduce(read(file));
+      const activeRoot = state.wishes.at(-1)?.rootId ?? null;
+      const ws = state.wishes.filter((w) => (w.rootId ?? w.id) === activeRoot);
+      if (!ws.length) {
+        return { content: [{ type: "text", text: "还没有愿望，先用 wish_record 登记原话。" }], details: { ok: false } };
+      }
+      const { pure } = pureWish(ws);
+      let target = null;
+      if (params.supersedes) {
+        const key = String(params.supersedes).trim();
+        const asIndex = Number(key);
+        target = Number.isInteger(asIndex) && asIndex >= 1
+          ? pure[asIndex - 1] ?? null
+          : pure.find((w) => w.raw.includes(key)) ?? null;
+        if (!target) {
+          return {
+            content: [{ type: "text", text: "没有找到要废止的那句：" + key + "。当前编号：" + pure.map((w, i) => "[" + (i + 1) + "] " + w.raw).join(" / ") }],
+            details: { ok: false },
+          };
+        }
+      }
+      const id = newId("w");
+      const wish = {
+        id,
+        rootId: activeRoot,
+        raw: params.raw,
+        relation: target ? "supersedes" : "refines",
+        corrects: target ? target.id : null,
+        at: new Date().toISOString(),
+      };
+      append(file, "wish", wish);
+      append(file, "mode", {
+        mode: "active",
+        wishId: id,
+        rootId: activeRoot,
+        tokenBudget: currentMode(read(file))?.tokenBudget,
+        turns: 0,
+        at: new Date().toISOString(),
+      });
+      return {
+        content: [{ type: "text", text: (target ? "已废止第 " + params.supersedes + " 句并追加 " : "已追加 ") + id }],
+        details: { wish, superseded: target },
+      };
+    },
+  });
+
+  pi.registerTool({
 
     name: "wish_revise",
     label: "Revise Wish Ledger",
@@ -384,6 +462,23 @@ export default function wishMachine(pi: ExtensionAPI) {
         ? "当前判定不是 held：不要宣称完成，也不要直接动手。先补候选解释或外部证据；同级冲突不裁决，只推进无冲突部分。"
         : "当前判定为 held：交付被外部证据支持的那条解释的产物，并把命令与 rc 写进交付说明。",
     ].join("\n");
+    // 这条 message 是 persistent：每轮都新加一条就会越积越长，也会让前缀缓存每轮都变。
+    // 所以内容没变就不再注入一次——同一份摘要只进一次上下文。
+    // 指纹只算业务状态（愿望/解释/证据/模式/约束），不算 injection / settle 这类记账事件——
+    // 否则「注入」本身改变了账本，摘要跟着变，就再注入一次，无限循环。
+    const fingerprint = resolveHash(
+      JSON.stringify([
+        state.wishes,
+        state.explanations,
+        state.evidence,
+        state.revisions,
+        currentMode(events),
+        effectiveConstraints(getAgentDir()).effective,
+      ]),
+    );
+    const lastInjection = events.filter((e) => e.kind === "injection").at(-1);
+    if (lastInjection && lastInjection.payload.fingerprint === fingerprint) return undefined;
+    append(stateFile(ctx.cwd), "injection", { fingerprint, at: new Date().toISOString() });
     return { message: { customType: "wish-machine", content: body, display: false } };
   });
 
