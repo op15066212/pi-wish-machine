@@ -3,7 +3,7 @@ import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox";
 import { join } from "node:path";
 import { append, read, verify } from "../../../lib/ledger.mjs";
-import { judge, pureWish, reduce, resolveText } from "../../../lib/wish.mjs";
+import { currentHashes, judge, pureWish, reduce, resolveText } from "../../../lib/wish.mjs";
 import { currentMode } from "../../../lib/mode.mjs";
 import { loadSettings } from "../../../lib/config.mjs";
 import { DEFINITION, TOOL_GUIDE, stateBlock } from "../../../lib/prompt.mjs";
@@ -46,7 +46,9 @@ function render(cwd) {
     }
     for (const ex of exs) {
       const row = verdict.rows.find((r) => r.id === ex.id);
-      lines.push("  " + (row?.label ?? "none").padEnd(4) + " " + ex.id + "  " + ex.text);
+      const isStale = (verdict.stale ?? []).some((s) => s.id === ex.id);
+      const label = isStale ? "stale" : (row?.label ?? "none");
+      lines.push("  " + label.padEnd(5) + " " + ex.id + "  " + ex.text + (isStale ? "（原文已变，需重新确认）" : ""));
       for (const evId of row?.evidence ?? []) {
         const ev = state.evidence.find((x) => x.id === evId);
         if (!ev) continue;
@@ -218,6 +220,7 @@ export default function wishMachine(pi: ExtensionAPI) {
       predicts: Type.Optional(Type.String({ description: "What observable result would show this explanation is right." })),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
+      const hashes = currentHashes(reduce(read(stateFile(ctx.cwd))).wishes);
       const ex = {
         id: newId("h"),
         wishId: params.wishId,
@@ -225,6 +228,8 @@ export default function wishMachine(pi: ExtensionAPI) {
         about: params.about ?? null,
         value: params.value ?? null,
         predicts: params.predicts ?? null,
+        // 记下这条解释是基于哪一版求解原文提出的；原文一变它就 stale。
+        basedOn: hashes.get(params.wishId) ?? null,
         at: new Date().toISOString(),
       };
       append(stateFile(ctx.cwd), "explanation", ex);

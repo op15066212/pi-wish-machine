@@ -234,3 +234,30 @@ test("--supersede 废止指定原话：原话仍留账本，但不再进求解�
   assert.equal(all.length, 2, "废止不等于删除");
 });
 
+
+test("原文一变，基于旧原文的解释变 stale，判定回退（不删解释）", async () => {
+  const { run, cwd } = await cmdCtx();
+  const { tools } = await load();
+  const ctx = { cwd, hasUI: true, ui: { notify: () => {} } };
+
+  await run("整理桌面");
+  const w = read(join(cwd, ".pi/wish-machine/state.jsonl")).find((e) => e.kind === "wish").payload;
+  const h = await tools.get("wish_explain").execute("1", { wishId: w.rootId, text: "按类型归档" }, null, null, ctx);
+  await tools.get("wish_evidence").execute(
+    "2",
+    { explanationId: h.details.explanation.id, kind: "external", command: "mkdir out", rc: 0, artifact: "out/" },
+    null,
+    null,
+    ctx,
+  );
+  const before = await tools.get("wish_status").execute("3", {}, null, null, ctx);
+  assert.match(before.content[0].text, /判定：held/);
+
+  // 用户补一句，求解原文变了
+  await run("amend 只动图片");
+  const after = await tools.get("wish_status").execute("4", {}, null, null, ctx);
+  assert.match(after.content[0].text, /判定：unresolved/, "旧解释不再自动生效");
+  const exs = read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "explanation");
+  assert.equal(exs.length, 1, "stale 不等于删除");
+});
+
