@@ -1,0 +1,4 @@
+node_modules/
+.pi/wish-machine/
+*.log
+.DS_Store

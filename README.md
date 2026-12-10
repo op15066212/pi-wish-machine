@@ -1,0 +1,135 @@
+# pi-wish-machine
+
+**愿望不是目标，也不是假设。愿望 = 一句待解释的话（an utterance to be explained）。**
+
+给 [pi](https://github.com/badlogic/pi-mono) 加一个愿望账本：用户说的原话原样存下，由模型提出若干候选解释，每条解释靠**真实命令 + 退出码 + 产物**取得支持，最后交给 ASPIC+ 论证引擎判定该交付哪一条。
+
+- 愿望不携带真值，**永远不可判**；能被推翻的是从它读出来的解释。
+- 「我做完了」不算证据（`kind=self-report` 只记录，不进论证）。
+- 多条互斥解释同时站住时**不裁决**，把岔口抛回给用户。
+- 连续两轮没有新证据就收场，写明卡在哪一步。
+
+## 与 pi-goal 的区别
+
+| | pi-goal | pi-wish-machine |
+| --- | --- | --- |
+| 语义单位 | 目标（objective） | 愿望（utterance） |
+| 真值 | 目标有完成判据 | 愿望无真值、不可判 |
+| 生命周期 | 循环直到完成 / 预算耗尽 | 判定 held 才交付；ambiguous 抛回用户；两轮无新证据收场 |
+| 完成判定 | 审计器 | 只认外部证据（命令 + rc + 产物） |
+| 冲突 | 一个目标 | 多解释互斥 → 论证引擎给 `und`，不裁决 |
+| 复用 | — | 推理全交给 [Arg2P](https://github.com/tuProlog/arg2p-kt)（ASPIC+） |
+
+## 四层结构（不可合并）
+
+```text
+愿望（原话，无真值，不可判）
+  → 候选解释 H1..Hn（命题，有真值，可判、可废止）
+    → 每条解释的证据（命令 + rc + 产物）→ IN / OUT / UND
+      → 交付：被外部证据支持的那条解释的产物
+```
+
+## 安装
+
+```sh
+# 作为 pi 包（推荐）
+pi install npm:pi-wish-machine
+
+# 或从仓库直接加载
+git clone https://github.com/<you>/pi-wish-machine
+pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
+```
+
+运行时依赖只有 `@tuprolog/arg2p`（ASPIC+ 引擎，npm 安装时自动拉取）。
+
+## 用法
+
+```text
+/wish 帮我把桌面整理一下          # 登记原话
+/wish                             # 看当前账本
+```
+
+模型随后调用：
+
+| 工具 | 作用 |
+| --- | --- |
+| `wish_record` | 逐字登记愿望，不解释、不执行 |
+| `wish_explain` | 为愿望提出一条候选解释；同一 `about` 配不同 `value` 表示互斥 |
+| `wish_evidence` | 给解释记证据：必须带 `command` 与 `rc`；`kind=external` 且 `rc=0` 才算支持 |
+| `wish_revise` | 撤回解释或证据，**必须带理由**，依赖它的结论自动失效 |
+| `wish_status` | 读当前账本、判定与哈希链状态 |
+
+账本落在 `<cwd>/.pi/wish-machine/state.jsonl`，只追加、带哈希链：改动任何一条，`wish_status` 会指到第几行对不上。
+
+## 判定
+
+| 判定 | 条件 | 模型该做什么 |
+| --- | --- | --- |
+| `held` | 恰有一条解释被外部证据支持 | 交付它的产物，附命令与 rc |
+| `ambiguous` | 多条互斥解释同时站住，或互相攻击未决 | 不裁决，只推进无冲突部分，并问用户 |
+| `unresolved` | 没有任何解释取得外部证据 | 不动手；先提解释或去取证 |
+
+判定不是自评：把解释与证据编成 ASPIC+ 理论，由 Arg2P 算 `labellings`（`in` / `out` / `und`）。两条互斥解释各有一条支持规则时，引擎给 `und` —— 这正是「同级冲突不把任何一方当成已证」。
+
+## 注入的提示词（最终版，逐字）
+
+首次在账本上用到工具时，扩展把下面这段作为一条隐藏消息注入；**账本存在之后每轮只注入状态**，不重复烧 token。
+
+```text
+<wish-definition>
+愿望 = 一句待解释的话（an utterance to be explained）。
+
+它不是目标：不规定完成判据，不驱动「循环到达成」。
+它不是假设：它没有真值，不能被证据支持，也不能被证据推翻。
+它是事实：话确实这么说；只能追加更正，不能改写原话。
+
+层级（四层不可合并）：
+1 愿望：原话，无真值，不可判。
+2 解释 H1..Hn：命题，有真值；可被证据支持，也可被更强的证据推翻；同一未知槽的不同取值互斥。
+3 证据：命令 + 退出码 + 产物。只有 external 且 rc=0 才算支持；self-report 只记录，不算支持。
+4 交付：只交付被外部证据支持（held）的那条解释的产物。
+
+判定由 ASPIC+ 论证引擎（Arg2P）算，不靠自评：
+held —— 恰有一条解释站住：交付它的产物，并把命令与 rc 写进交付说明。
+ambiguous —— 多条互斥解释同时站住或互相攻击未决：不裁决，只推进无冲突部分，并向用户提出这个岔口。
+unresolved —— 没有任何解释取得外部证据：不动手，先提候选解释或去取证。
+
+硬规则：
+不要用「我认为已完成」当证据。
+不要一次推进两个互相冲突的结论。
+两轮没有新证据就收场，并写明卡在哪一步。
+</wish-definition>
+```
+
+同一份文本的正本是 `lib/prompt.mjs` 的 `DEFINITION`；README 与注入都读它，避免两处当真值。
+
+## 技能
+
+`skills/wish-machine/SKILL.md` 是给模型的完整操作手册（含五个反例：把愿望当目标、当假设、拿自报当证据、两条互斥却挑一条干、改写原话）。
+
+## 测试
+
+```sh
+npm test          # 15 项：账本篡改检测、四种判定、扩展注册、首轮注入
+```
+
+判据是真的跑过：
+
+```text
+tests 15   pass 15   fail 0
+```
+
+## 复用声明
+
+推理不自己写。论证、攻击、偏好、标签全部来自 **Arg2P**（ASPIC+ 的 Kotlin/JS 实现，MIT）：
+
+```js
+const g = Arg2p.of("f1 :=> d.\nf2 :=> -d.").graphs()[0];
+// labellings: und:-d, und:d
+```
+
+本仓只做三件薄事：领域到 ASPIC+ 理论的翻译（`lib/arg2p-adapter.mjs`）、事件账本（`lib/ledger.mjs`）、pi 扩展壳（`.pi/extensions/wish-machine/index.ts`）。
+
+## 许可
+
+MIT。
