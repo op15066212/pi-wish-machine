@@ -33,6 +33,19 @@ function render(cwd) {
     for (const ex of exs) {
       const row = verdict.rows.find((r) => r.id === ex.id);
       lines.push("  " + (row?.label ?? "none").padEnd(4) + " " + ex.id + "  " + ex.text);
+      for (const evId of row?.evidence ?? []) {
+        const ev = state.evidence.find((x) => x.id === evId);
+        if (!ev) continue;
+        lines.push(
+          "        证据 " + ev.id + "  $" + ev.command + "  rc=" + ev.rc + (ev.artifact ? "  产物 " + ev.artifact : "  产物（未记）"),
+        );
+      }
+      const selfReported = state.evidence.filter(
+        (x) => x.explanationId === ex.id && !(x.kind === "external" && x.rc === 0),
+      );
+      for (const ev of selfReported) {
+        lines.push("        不算支持 " + ev.id + "  " + (ev.kind === "self-report" ? "自报" : "rc=" + ev.rc));
+      }
     }
   }
   lines.push("判定：" + verdict.verdict + "（held " + verdict.held.length + " / undecided " + verdict.undecided.length + "）");

@@ -108,3 +108,48 @@ test("首次注入含愿望定义，第二次不再重复", async () => {
   assert.doesNotMatch(second.message.content, /<wish-definition>/);
   assert.match(second.message.content, /<wish-ledger>/);
 });
+
+test("held 时账本显示命令与产物路径", async () => {
+  const { tools } = await load();
+  const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")));
+  const w = await tools.get("wish_record").execute("1", { raw: "整理桌面" }, null, null, ctx);
+  const h = await tools.get("wish_explain").execute("2", { wishId: w.details.wish.id, text: "按类型归档" }, null, null, ctx);
+  await tools.get("wish_evidence").execute(
+    "3",
+    { explanationId: h.details.explanation.id, kind: "external", command: "mkdir out", rc: 0, artifact: "out/a.txt" },
+    null,
+    null,
+    ctx,
+  );
+  const s = await tools.get("wish_status").execute("4", {}, null, null, ctx);
+  assert.match(s.content[0].text, /\$mkdir out/);
+  assert.match(s.content[0].text, /rc=0/);
+  assert.match(s.content[0].text, /产物 out\/a\.txt/);
+});
+
+test("撤回证据后 held 回退成 unresolved（可废止闭环）", async () => {
+  const { tools } = await load();
+  const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")));
+  const w = await tools.get("wish_record").execute("1", { raw: "整理桌面" }, null, null, ctx);
+  const h = await tools.get("wish_explain").execute("2", { wishId: w.details.wish.id, text: "按类型归档" }, null, null, ctx);
+  const ev = await tools.get("wish_evidence").execute(
+    "3",
+    { explanationId: h.details.explanation.id, kind: "external", command: "mkdir out", rc: 0, artifact: "out/a.txt" },
+    null,
+    null,
+    ctx,
+  );
+  const before = await tools.get("wish_status").execute("4", {}, null, null, ctx);
+  assert.match(before.content[0].text, /判定：held/);
+
+  await tools.get("wish_revise").execute(
+    "5",
+    { targetId: ev.details.evidence.id, reason: "这条命令其实没跑，是抄来的" },
+    null,
+    null,
+    ctx,
+  );
+  const after = await tools.get("wish_status").execute("6", {}, null, null, ctx);
+  assert.match(after.content[0].text, /判定：unresolved/);
+});
+
