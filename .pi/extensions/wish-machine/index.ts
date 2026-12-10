@@ -1,9 +1,11 @@
 // @ts-nocheck —— 核心是 lib/*.mjs（JSDoc 类型），运行时才是真值；这里不复制第二份类型。
-import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { join } from "node:path";
 import { append, read, verify } from "../../../lib/ledger.mjs";
-import { judge, reduce } from "../../../lib/wish.mjs";
+import { judge, pureWish, reduce, resolveText } from "../../../lib/wish.mjs";
+import { currentMode } from "../../../lib/mode.mjs";
+import { loadSettings } from "../../../lib/config.mjs";
 import { DEFINITION, TOOL_GUIDE, stateBlock } from "../../../lib/prompt.mjs";
 import { randomUUID } from "node:crypto";
 
@@ -23,9 +25,21 @@ function render(cwd) {
   const { state, verdict, chain } = snapshot(cwd);
   if (!state.wishes.length) return "还没有愿望。用 /wish <原话> 登记一条。";
   const lines = [];
+  // 每个愿望：先用可废止收敛算出「当前纯净愿望」，被取代的原话保留但标出来。
+  const groups = new Map();
   for (const w of state.wishes) {
-    lines.push("愿望（原话，不可判）：" + w.raw);
-    const exs = state.explanations.filter((x) => x.wishId === w.id);
+    const key = w.rootId ?? w.id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(w);
+  }
+  for (const [rootId, ws] of groups) {
+    const { pure, revoked } = pureWish(ws);
+    lines.push("愿望（逐字原话，共 " + ws.length + " 句；生效 " + pure.length + " 句）：");
+    pure.forEach((w, i) => lines.push("  [" + (i + 1) + "] " + w.raw));
+    for (const w of revoked) lines.push("  × 已废止：" + w.raw + (w.corrects ? "（被之后的话取代）" : ""));
+    lines.push("求解用原文（唯一）：");
+    for (const line of resolveText(pure).split("\n")) lines.push("  | " + line);
+    const exs = state.explanations.filter((x) => x.wishId === rootId || ws.some((w) => w.id === x.wishId));
     if (!exs.length) {
       lines.push("  解释：无 —— 未消解，先提出候选解释，不要直接动手。");
       continue;
@@ -54,17 +68,117 @@ function render(cwd) {
 }
 
 export default function wishMachine(pi: ExtensionAPI) {
+  // /wish 命令族，与 pi-goal 的 /goal 同构：
+  //   /wish                                  管理当前愿望（显示摘要）
+  //   /wish status                           报告当前愿望与进展
+  //   /wish [--tokens N] <原话>               开始一段自动工作
+  //   /wish amend [--tokens N] <原话>         追加更正（原话不删，旧解释仍可查）
+  //   /wish pause                            暂停，不再续跑
+  //   /wish resume                           恢复
+  //   /wish clear | /wish stop               清除当前愿望与待续跑
   pi.registerCommand("wish", {
-    description: "登记一句愿望原话（不解释、不执行）。不带参数则显示当前状态。",
+    description: "管理当前愿望：/wish [status|amend|pause|off|resume|on|clear|stop] [--tokens N] [原话]",
     handler: async (args, ctx) => {
-      const raw = String(args ?? "").trim();
-      if (!raw) {
-        ctx.ui.notify(render(ctx.cwd), "info");
+      const file = stateFile(ctx.cwd);
+      const tokens = (s) => {
+        const m = /--tokens\s+(\d+)/.exec(s);
+        return m ? Number(m[1]) : undefined;
+      };
+      const rest = String(args ?? "").replace(/--tokens\s+\d+/g, "").trim();
+      const [head, ...tail] = rest.split(/\s+/);
+      const body = tail.join(" ").trim();
+      const mode = currentMode(read(file)) ?? { mode: "idle" };
+
+      const setMode = (next) => {
+        append(file, "mode", { ...next, at: new Date().toISOString() });
+      };
+
+      if (!rest) {
+        ctx.ui.notify(render(ctx.cwd) + "\n模式：" + mode.mode + (mode.tokenBudget ? "，预算 " + mode.tokenBudget + " tokens" : ""), "info");
         return;
       }
-      const wish = { id: newId("w"), raw, at: new Date().toISOString() };
-      append(stateFile(ctx.cwd), "wish", wish);
-      ctx.ui.notify("已登记愿望 " + wish.id + "：「" + raw + "」\n下一步：提出候选解释（wish_explain），再给每条解释记外部证据。", "info");
+
+      switch (head) {
+        case "status": {
+          ctx.ui.notify(
+            render(ctx.cwd) +
+              "\n模式：" + mode.mode +
+              (mode.tokenBudget ? "，预算 " + mode.tokenBudget : "") +
+              "\n续跑轮数：" + (mode.turns ?? 0),
+            "info",
+          );
+          return;
+        }
+        case "pause":
+        case "off": {
+          if (mode.mode !== "active") {
+            ctx.ui.notify("当前没有进行中的愿望（模式：" + mode.mode + "）。", "warn");
+            return;
+          }
+          setMode({ mode: "paused", wishId: mode.wishId, rootId: mode.rootId, tokenBudget: mode.tokenBudget, turns: mode.turns ?? 0 });
+          ctx.ui.notify("已暂停：" + mode.wishId + "。账本保留，/wish resume 继续。", "info");
+          return;
+        }
+        case "resume":
+        case "on": {
+          if (mode.mode !== "paused") {
+            ctx.ui.notify("没有可恢复的愿望（模式：" + mode.mode + "）。", "warn");
+            return;
+          }
+          setMode({ mode: "active", wishId: mode.wishId, rootId: mode.rootId, tokenBudget: mode.tokenBudget, turns: mode.turns ?? 0 });
+          ctx.ui.notify("已恢复：" + mode.wishId + "。", "info");
+          return;
+        }
+        case "clear":
+        case "stop": {
+          setMode({ mode: "cleared", wishId: mode.wishId ?? null, rootId: mode.rootId ?? null });
+          ctx.ui.notify("已清除当前愿望与待续跑。账本仍保留，可用 /wish status 查历史。", "info");
+          return;
+        }
+        case "amend":
+        case "add": {
+          if (!body) {
+            ctx.ui.notify("用法：/wish amend [--tokens N] <补充或更正的原话>", "warn");
+            return;
+          }
+          if (mode.mode === "idle" || mode.mode === "cleared") {
+            ctx.ui.notify("没有可编辑的愿望，先 /wish <原话>。", "warn");
+            return;
+          }
+          const sup = /--supersede\s+(\S+)/.exec(String(args ?? ""));
+          const raw2 = body.replace(/--supersede\s+\S+/g, "").trim();
+          const wish = {
+            id: newId("w"),
+            rootId: mode.rootId ?? mode.wishId ?? null,
+            raw: raw2,
+            // 默认只是补充（refines，旧话继续生效）；显式 --supersede <id> 才废止那句。
+            relation: sup ? "supersedes" : "refines",
+            corrects: sup ? sup[1] : (mode.wishId ?? null),
+            at: new Date().toISOString(),
+          };
+          append(file, "wish", wish);
+          const budget = tokens(args) ?? mode.tokenBudget;
+          setMode({ mode: "active", wishId: wish.id, rootId: wish.rootId, tokenBudget: budget, turns: mode.turns ?? 0 });
+          ctx.ui.notify(
+            (sup ? "已追加并废止 " + sup[1] : "已追加补充 ") + "：" + wish.id + "（所有原话都保留在账本里）。",
+            "info",
+          );
+          return;
+        }
+        default: {
+          const raw = rest;
+          const budget = tokens(args);
+          const id = newId("w");
+          const wish = { id, rootId: id, raw, at: new Date().toISOString() };
+          append(file, "wish", wish);
+          setMode({ mode: "active", wishId: wish.id, rootId: wish.rootId, tokenBudget: budget, turns: 0 });
+          ctx.ui.notify(
+            "已开始愿望 " + wish.id + "：「" + raw + "」" + (budget ? "（预算 " + budget + "）" : "") +
+              "\n下一步：wish_explain 提候选解释 → wish_evidence 记外部证据（命令+rc+产物）。",
+            "info",
+          );
+        }
+      }
     },
   });
 
@@ -77,7 +191,8 @@ export default function wishMachine(pi: ExtensionAPI) {
       raw: Type.String({ description: "The user's words, verbatim. Do not paraphrase or summarize." }),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      const wish = { id: newId("w"), raw: params.raw, at: new Date().toISOString() };
+      const id = newId("w");
+      const wish = { id, rootId: params.rootId ?? id, raw: params.raw, at: new Date().toISOString() };
       append(stateFile(ctx.cwd), "wish", wish);
       return { content: [{ type: "text", text: "已登记 " + wish.id }], details: { wish } };
     },
@@ -201,11 +316,16 @@ export default function wishMachine(pi: ExtensionAPI) {
   // 无人值守：这一轮要结束前，判断该不该继续。
   // 有界（元理论：两轮无新证据即收场）——连续两次 settle 没有新增愿望/解释/证据，就不再续跑。
   pi.on("agent_before_settle", async (event, ctx) => {
-    const { state, verdict } = snapshot(ctx.cwd);
     if (!state.wishes.length) return undefined;
-    if (verdict.verdict === "held") return undefined;
-
     const events = read(stateFile(ctx.cwd));
+    const mode = currentMode(events);
+    // 只有 active 才续跑：paused / cleared / 从未开始，一律不动。
+    if (!mode || mode.mode !== "active") return undefined;
+    if (verdict.verdict === "held") return undefined;
+    const { settings } = loadSettings(getAgentDir());
+    const limits = settings.continuationLimits;
+    const turns = mode.turns ?? 0;
+    if (limits.automaticTurns !== null && turns >= limits.automaticTurns) return undefined;
     const progress = events.filter(
       (e) => e.kind === "wish" || e.kind === "explanation" || e.kind === "evidence",
     ).length;
@@ -218,7 +338,11 @@ export default function wishMachine(pi: ExtensionAPI) {
       verdict: verdict.verdict,
       at: new Date().toISOString(),
     });
-    if (stallCount >= 2) return undefined;
+    if (limits.noProgressTurns !== null && stallCount >= limits.noProgressTurns) {
+      append(stateFile(ctx.cwd), "mode", { mode: "paused", wishId: mode.wishId, tokenBudget: mode.tokenBudget, turns, at: new Date().toISOString() });
+      return undefined;
+    }
+    append(stateFile(ctx.cwd), "mode", { ...mode, turns: turns + 1, at: new Date().toISOString() });
 
     return {
       continue: true,

@@ -46,10 +46,36 @@ pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
 
 ## 用法
 
-```text
-/wish 帮我把桌面整理一下          # 登记原话
-/wish                             # 看当前账本
-```
+\`\`\`text
+/wish 帮我把桌面整理一下              # 开始：登记原话（进账本，不执行）
+/wish --tokens 500 帮我把桌面整理一下  # 同一条，带预算
+/wish amend 只动图片和文档            # 追加补充：原话不删，两句都生效
+/wish amend --supersede w_ab12 别动别的 # 追加并废止指定那句：它退出求解，但仍留在账本
+/wish status                          # 报告当前愿望与进展
+/wish pause   (别名 /wish off)         # 暂停，不再续跑
+/wish resume  (别名 /wish on)          # 恢复
+/wish clear   (别名 /wish stop)        # 清除当前愿望与待续跑，账本保留
+/wish                                 # 看当前账本
+\`\`\`
+
+命令与 \`/goal\` 同构，只把「目标」换成「愿望」；差别在语义：目标可以编辑，愿望的原话**不能编辑，只能追加更正**，所以那条命令叫 \`amend\` 而不是 \`edit\`。
+
+## 愿望是持续的，不是一次性的
+
+用户随时可以补一句、改口。同一愿望下的每条原话都**逐字**进账本（`rootId` 相同，后一句 `corrects` 指向前一句），但求解时用的是**一条唯一的原文**：
+
+\`\`\`text
+愿望（逐字原话，共 2 句；生效 2 句）：
+  [1] 帮我把桌面整理一下
+  [2] 只动图片和文档
+求解用原文（唯一）：
+  | 帮我把桌面整理一下
+  | 只动图片和文档
+\`\`\`
+
+- **默认是补充**（`relation: refines`）：两句都生效，拼接成唯一原文。
+- **`--supersede <id>` 是废止**（`relation: supersedes`）：那句退出求解原文，但**仍留在账本里可查**。废止可以连续叠加（A 被 B 取代、B 又被 C 取代，A 和 B 都不再生效）。
+- 求解原文永远逐字，不重写、不摘要、不美化；拼接只加分隔，不改字。
 
 模型随后调用：
 
@@ -72,6 +98,32 @@ pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
 | `unresolved` | 没有任何解释取得外部证据 | 不动手；先提解释或去取证 |
 
 判定不是自评：把解释与证据编成 ASPIC+ 理论，由 Arg2P 算 `labellings`（`in` / `out` / `und`）。两条互斥解释各有一条支持规则时，引擎给 `und` —— 这正是「同级冲突不把任何一方当成已证」。
+
+## 配置
+
+与 pi-goal 的 \`pi-goal.json\` 同构，放在 agent 目录：\`C:\\Users\\<you>\\.pi\\agent\\pi-wish.json\`。没有这个文件就用默认值；写坏了不崩，报 \`invalid\` 并继续用默认值。
+
+\`\`\`json
+{
+  "retryUsageLimits": false,
+  "defaultWaitDelayMs": 300000,
+  "continuationLimits": {
+    "automaticTurns": 25,
+    "noProgressTurns": 3
+  },
+  "requireArtifact": true
+}
+\`\`\`
+
+| 键 | 管什么 | 默认 |
+| --- | --- | --- |
+| \`continuationLimits.automaticTurns\` | 一段愿望最多自动续跑几轮，到数就停 | 25 |
+| \`continuationLimits.noProgressTurns\` | 连续几轮没有新愿望/解释/证据就收场 | 3 |
+| \`defaultWaitDelayMs\` | 等待下一次唤醒的默认间隔 | 300000 |
+| \`requireArtifact\` | 外部证据是否必须带产物路径 | true |
+| \`retryUsageLimits\` | 用量上限命中后是否重试 | false |
+
+上下限是硬约束：\`automaticTurns\` 到数后本段愿望自动转 \`paused\`，不会无限跑。
 
 ## 注入的提示词（最终版，逐字）
 

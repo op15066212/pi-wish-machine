@@ -4,6 +4,7 @@ import { mkdtempSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJiti } from "jiti";
+import { read } from "../lib/ledger.mjs";
 
 const jiti = createJiti(import.meta.url);
 
@@ -151,5 +152,85 @@ test("撤回证据后 held 回退成 unresolved（可废止闭环）", async () 
   );
   const after = await tools.get("wish_status").execute("6", {}, null, null, ctx);
   assert.match(after.content[0].text, /判定：unresolved/);
+});
+
+
+async function cmdCtx() {
+  const { commands } = await load();
+  const cwd = mkdtempSync(join(tmpdir(), "wish-cmd-"));
+  const notes = [];
+  const ctx = { cwd, ui: { notify: (m) => notes.push(String(m)) } };
+  const run = (args) => commands.get("wish").handler(args, ctx);
+  return { run, notes, cwd };
+}
+
+test("命令族：开始 -> 追加更正 -> 暂停/恢复 -> 清除", async () => {
+  const { run, notes, cwd } = await cmdCtx();
+  await run("帮我把桌面整理一下");
+  assert.match(notes.at(-1), /已开始愿望/);
+
+  const ledger = read(join(cwd, ".pi/wish-machine/state.jsonl"));
+  const first = ledger.find((e) => e.kind === "wish").payload;
+  assert.equal(first.rootId, first.id, "首条原话自己就是 rootId");
+
+  await run("amend 只动图片和文档，别的不碰");
+  const wishes = read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "wish");
+  assert.equal(wishes.length, 2, "追加更正不删旧原话");
+  assert.equal(wishes[1].payload.rootId, first.rootId, "追加的原话挂在同一个愿望上");
+  assert.equal(wishes[1].payload.corrects, first.id, "记下它更正的是哪一句");
+
+  await run("off");
+  assert.match(notes.at(-1), /已暂停/);
+  await run("on");
+  assert.match(notes.at(-1), /已恢复/);
+  await run("stop");
+  assert.match(notes.at(-1), /已清除/);
+});
+
+test("--tokens 记进模式，status 与摘要都能看到", async () => {
+  const { run, notes } = await cmdCtx();
+  await run("--tokens 500 整理桌面");
+  await run("status");
+  assert.match(notes.at(-1), /预算 500/);
+  assert.match(notes.at(-1), /模式：active/);
+});
+
+test("没有活跃愿望时 pause 给出警告而不是假装暂停", async () => {
+  const { run, notes } = await cmdCtx();
+  await run("pause");
+  assert.match(notes.at(-1), /没有进行中的愿望/);
+});
+
+
+test("追加默认只是补充：两句都生效，求解原文是两句拼接", async () => {
+  const { run, notes, cwd } = await cmdCtx();
+  await run("帮我把桌面整理一下");
+  await run("amend 只动图片和文档");
+  const ledger = read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "wish");
+  assert.equal(ledger.length, 2, "两句原文都在");
+  assert.equal(ledger[1].payload.relation, "refines");
+
+  await run("status");
+  assert.match(notes.at(-1), /逐字原话，共 2 句；生效 2 句/);
+  assert.match(notes.at(-1), /求解用原文（唯一）/);
+  assert.match(notes.at(-1), /\| 帮我把桌面整理一下/);
+  assert.match(notes.at(-1), /\| 只动图片和文档/);
+});
+
+test("--supersede 废止指定原话：原话仍留账本，但不再进求解原文", async () => {
+  const { run, notes, cwd } = await cmdCtx();
+  await run("整理桌面");
+  const first = read(join(cwd, ".pi/wish-machine/state.jsonl")).find((e) => e.kind === "wish").payload;
+  await run("amend --supersede " + first.id + " 只删临时文件，别的都不动");
+
+  await run("status");
+  const out = notes.at(-1);
+  assert.match(out, /生效 1 句/);
+  assert.match(out, /已废止：整理桌面/);
+  assert.doesNotMatch(out.split("求解用原文")[1], /整理桌面/, "被废止的原话不进求解原文");
+  assert.match(out.split("求解用原文")[1], /只删临时文件/);
+
+  const all = read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "wish");
+  assert.equal(all.length, 2, "废止不等于删除");
 });
 
