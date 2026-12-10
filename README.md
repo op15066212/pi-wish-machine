@@ -121,6 +121,16 @@ npm test          # 15 项：账本篡改检测、四种判定、扩展注册、
 tests 15   pass 15   fail 0
 ```
 
+## 未覆盖（诚实列出）
+
+| 没做 | 现状 | 影响 |
+| --- | --- | --- |
+| 独立的 TMS 理由维护 | 每次判定重建 ASPIC+ 理论，靠 Arg2P 重算标签，没有持久 IN/OUT 图 | 撤回能级联（重算），但看不到"这条结论当初靠哪条 justification" |
+| AGM 的 minimality / recovery | 只做到"撤回 + 级联重算" | 收缩不保证最小，也不保证 recovery |
+| 标准 Dung extension（preferred / stable） | 只有 Arg2P 给的 grounded 式标签 | 更精细的语义没算 |
+| npm 发布 | 只能本地路径安装 | `pi install npm:pi-wish-machine` 现在会失败 |
+| 多会话共享账本 | 账本按 cwd 落在 `.pi/wish-machine/state.jsonl` | 换目录就看不到旧愿望 |
+
 ## 复用声明
 
 推理不自己写。论证、攻击、偏好、标签全部来自 **Arg2P**（ASPIC+ 的 Kotlin/JS 实现，MIT）：
