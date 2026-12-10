@@ -48,8 +48,8 @@ pi 进程
 
 ```text
 /wish <原话>           → 账本: wish{rootId,raw} + mode{active}
-/wish amend [--supersede <id>]
-                      → 账本: wish{relation:refines|supersedes, corrects}
+/wish amend <原话>     → 账本: wish{relation:refines}（补充，旧话仍生效）
+wish_amend({supersedes})→ 账本: wish{relation:supersedes, corrects}（改口，旧话退出求解）
 wish_explain          → 账本: explanation{wishId, basedOn=求解原文哈希}
 wish_evidence         → 账本: evidence{kind, command, rc, artifact}
 wish_status           → 读账本 → judge() → held / ambiguous / unresolved
@@ -62,8 +62,15 @@ wish_status           → 读账本 → judge() → held / ambiguous / unresolve
 | 时机 | 内容 | 有界策略 |
 | --- | --- | --- |
 | `before_agent_start`（首轮） | 愿望定义 + 工具说明 | 只注入一次，账本里种 `briefing` 事件记住 |
-| `before_agent_start`（之后每轮） | 生效约束 + 账本摘要 + 三行硬规则 | 只展开当前活跃愿望，历史愿望各一行 |
+| `before_agent_start`（之后每轮） | 生效约束 + 账本摘要 + 三行硬规则 | **指纹闸**：业务状态没变就不注入（否则 persistent message 会越积越长）；只展开当前活跃愿望 |
 | `agent_before_settle` | 「继续取证」的提示，`continue: true` | 连续 `noProgressTurns` 轮无新事件就收场 |
+
+### 为什么不破坏缓存
+
+- **不碰 system prompt**：从头到尾不改 `systemPrompt` / `systemPromptOptions.sections`（改那个才会 cache miss），注入走 `before_agent_start` 返回的 message。
+- **persistent message 有闸**：返回的 message 会存进会话，每轮都加一条就会越积越长。指纹只算**业务状态**（愿望/解释/证据/模式/约束），不算 `injection`/`settle`/`briefing` 这类记账事件——否则「注入」本身改变账本，摘要跟着变，就又注入一次，无限循环。
+- 实测连发 4 次 `before_agent_start`：第一次注入 1166 字，第 2/3/4 次都返回 `undefined`。
+- 愿望定义只在账本第一次用时注入一次，靠 `briefing` 事件记住。
 
 命令的返回值 pi 会丢弃（`await command.handler(...)` 不取返回），所以 RPC 模式下读状态要用 `wish_status` 工具或直接看账本；`ctx.hasUI` 为假时命令完全不弹通知。
 
@@ -101,7 +108,7 @@ pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
 /wish 帮我把桌面整理一下              # 开始：登记原话（进账本，不执行）
 /wish --tokens 500 帮我把桌面整理一下  # 同一条，带预算
 /wish amend 只动图片和文档            # 追加补充：原话不删，两句都生效
-/wish amend --supersede w_ab12 别动别的 # 追加并废止指定那句：它退出求解，但仍留在账本
+/wish amend 只动图片和文档            # 追加补充：原话不删，两句都生效
 /wish status                          # 报告当前愿望与进展
 /wish pause   (别名 /wish off)         # 暂停，不再续跑
 /wish resume  (别名 /wish on)          # 恢复
@@ -125,7 +132,9 @@ pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
 ```
 
 - **默认是补充**（`relation: refines`）：两句都生效，拼接成唯一原文。
-- **`--supersede <id>` 是废止**（`relation: supersedes`）：那句退出求解原文，但**仍留在账本里可查**。废止可以连续叠加（A 被 B 取代、B 又被 C 取代，A 和 B 都不再生效）。
+- **默认是补充**（`relation: refines`）：两句都生效，拼接成唯一原文。
+- **改口由模型调用 `wish_amend({supersedes})`**：它读账本上的 `[1] [2]`，传编号或原文片段（`"整理桌面"`）。那句退出求解原文，但**仍留在账本里可查**，废止可连续叠加。
+- 用户不需要记 id 或编号——那是给模型看的；用户只说一句自然语言。
 - 求解原文永远逐字，不重写、不摘要、不美化；拼接只加分隔，不改字。
 
 模型随后调用：
