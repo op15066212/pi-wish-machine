@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { join } from "node:path";
 import { append, read, verify } from "../../../lib/ledger.mjs";
 import { currentHashes, judge, pureWish, reduce, resolveText } from "../../../lib/wish.mjs";
+import { addConstraint, constraintBlock, effectiveConstraints } from "../../../lib/constraint.mjs";
 import { currentMode } from "../../../lib/mode.mjs";
 import { loadSettings } from "../../../lib/config.mjs";
 import { DEFINITION, TOOL_GUIDE, stateBlock } from "../../../lib/prompt.mjs";
@@ -147,6 +148,32 @@ export default function wishMachine(pi: ExtensionAPI) {
         case "stop": {
           setMode({ mode: "cleared", wishId: mode.wishId ?? null, rootId: mode.rootId ?? null });
           say("已清除当前愿望与待续跑。账本仍保留，可用 /wish status 查历史。", "info");
+          return;
+        }
+        // 约束：不是愿望，也是证据，也可废止。存全局，管「我这个人怎么干活」。
+        case "keep": {
+          const raw = body.replace(/^keep\s*/, "").trim();
+          if (!raw) {
+            say("用法：/wish keep <一句约束>，例如 /wish keep 别动 C 盘", "warn");
+            return;
+          }
+          const id = newId("c");
+          addConstraint(getAgentDir(), { id, raw });
+          say("已记住约束 " + id + "：" + raw);
+          return;
+        }
+        case "drop": {
+          if (!body) {
+            say("用法：/wish drop <约束id>", "warn");
+            return;
+          }
+          addConstraint(getAgentDir(), { id: newId("c"), raw: "废止 " + body, relation: "supersedes", corrects: body });
+          say("已废止约束 " + body + "（记录保留，可查）");
+          return;
+        }
+        case "keeps": {
+          const { effective } = effectiveConstraints(getAgentDir());
+          say(effective.length ? effective.map((c) => c.id + "  " + c.raw).join("\n") : "没有生效的约束。");
           return;
         }
         case "amend":
@@ -321,6 +348,7 @@ export default function wishMachine(pi: ExtensionAPI) {
     }
     const body = [
       ...(briefed ? [] : [DEFINITION, "", "工具：", TOOL_GUIDE, ""]),
+      constraintBlock(getAgentDir()),
       stateBlock(render(ctx.cwd)),
       "规则：愿望不是目标也不是假设，它不可判；只有 external+rc=0 才算证据；held 才交付，ambiguous 抛回用户，unresolved 不动手。",
       open

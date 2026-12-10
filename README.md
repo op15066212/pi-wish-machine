@@ -29,6 +29,57 @@
       → 交付：被外部证据支持的那条解释的产物
 ```
 
+## 插件是怎么工作的（机制）
+
+一个 pi 扩展 = 一个导出的工厂函数，pi 启动时调它，它注册命令、工具和钩子。这个仓的三层：
+
+```text
+pi 进程
+ ├─ 加载 package.json 的 pi.extensions → .pi/extensions/wish-machine/index.ts
+ │    └─ export default (pi) => { 注册 5 个工具 / 1 个命令族 / 2 个钩子 }
+ ├─ 命令 /wish  → 只改账本状态（不执行、不调模型）
+ ├─ 工具 wish_* → 模型读写账本，返回结构化文本
+ └─ 钩子
+      ├─ before_agent_start   每轮开始前，把定义/约束/账本塞进上下文
+      └─ agent_before_settle  这一轮要结束时，决定要不要继续（continue: true）
+```
+
+### 数据流
+
+```text
+/wish <原话>           → 账本: wish{rootId,raw} + mode{active}
+/wish amend [--supersede <id>]
+                      → 账本: wish{relation:refines|supersedes, corrects}
+wish_explain          → 账本: explanation{wishId, basedOn=求解原文哈希}
+wish_evidence         → 账本: evidence{kind, command, rc, artifact}
+wish_status           → 读账本 → judge() → held / ambiguous / unresolved
+```
+
+判定这一步不含自研推理：`judge()` 把「解释 + 证据」编译成 ASPIC+ 理论，交给 Arg2P 算 `labellings`（in/out/und），再把标签翻译回 `held / ambiguous / unresolved`。
+
+### 三个注入面（给模型看的东西）
+
+| 时机 | 内容 | 有界策略 |
+| --- | --- | --- |
+| `before_agent_start`（首轮） | 愿望定义 + 工具说明 | 只注入一次，账本里种 `briefing` 事件记住 |
+| `before_agent_start`（之后每轮） | 生效约束 + 账本摘要 + 三行硬规则 | 只展开当前活跃愿望，历史愿望各一行 |
+| `agent_before_settle` | 「继续取证」的提示，`continue: true` | 连续 `noProgressTurns` 轮无新事件就收场 |
+
+命令的返回值 pi 会丢弃（`await command.handler(...)` 不取返回），所以 RPC 模式下读状态要用 `wish_status` 工具或直接看账本；`ctx.hasUI` 为假时命令完全不弹通知。
+
+### 文件都在哪
+
+| 文件 | 作用 |
+| --- | --- |
+| `.pi/extensions/wish-machine/index.ts` | 扩展壳：命令、工具、两个钩子 |
+| `lib/wish.mjs` | 领域层：愿望/解释/证据的收敛与判定 |
+| `lib/arg2p-adapter.mjs` | 领域 → ASPIC+ 理论的翻译（唯一推理入口） |
+| `lib/ledger.mjs` | 账本：append-only + 哈希链 |
+| `lib/constraint.mjs` | 约束层：用户随口说的「别动 C 盘」这类话，全局存、也可废止 |
+| `lib/prompt.mjs` | 注入提示词正本 |
+| `lib/config.mjs` | `~/.pi/agent/pi-wish.json` 的读写与默认值 |
+| `<cwd>/.pi/wish-machine/state.jsonl` | 每个项目的愿望账本 |
+| `~/.pi/agent/pi-wish/constraints.jsonl` | 全局约束账本 |
 ## 安装
 
 ```sh
@@ -46,7 +97,7 @@ pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
 
 ## 用法
 
-\`\`\`text
+```text
 /wish 帮我把桌面整理一下              # 开始：登记原话（进账本，不执行）
 /wish --tokens 500 帮我把桌面整理一下  # 同一条，带预算
 /wish amend 只动图片和文档            # 追加补充：原话不删，两句都生效
@@ -56,22 +107,22 @@ pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
 /wish resume  (别名 /wish on)          # 恢复
 /wish clear   (别名 /wish stop)        # 清除当前愿望与待续跑，账本保留
 /wish                                 # 看当前账本
-\`\`\`
+```
 
-命令与 \`/goal\` 同构，只把「目标」换成「愿望」；差别在语义：目标可以编辑，愿望的原话**不能编辑，只能追加更正**，所以那条命令叫 \`amend\` 而不是 \`edit\`。
+命令与 /goal 同构，只把「目标」换成「愿望」；差别在语义：目标可以编辑，愿望的原话**不能编辑，只能追加更正**，所以那条命令叫 amend 而不是 edit。
 
 ## 愿望是持续的，不是一次性的
 
 用户随时可以补一句、改口。同一愿望下的每条原话都**逐字**进账本（`rootId` 相同，后一句 `corrects` 指向前一句），但求解时用的是**一条唯一的原文**：
 
-\`\`\`text
+```text
 愿望（逐字原话，共 2 句；生效 2 句）：
   [1] 帮我把桌面整理一下
   [2] 只动图片和文档
 求解用原文（唯一）：
   | 帮我把桌面整理一下
   | 只动图片和文档
-\`\`\`
+```
 
 - **默认是补充**（`relation: refines`）：两句都生效，拼接成唯一原文。
 - **`--supersede <id>` 是废止**（`relation: supersedes`）：那句退出求解原文，但**仍留在账本里可查**。废止可以连续叠加（A 被 B 取代、B 又被 C 取代，A 和 B 都不再生效）。
@@ -107,18 +158,18 @@ pi -e ./pi-wish-machine/.pi/extensions/wish-machine/index.ts
 - 命令在 `ctx.hasUI` 为假时**完全静默**，不弹通知、不抢焦点。
 - 实测（in-process，无模型调用）：
 
-\`\`\`text
+```text
 session.prompt("/wish 帮我把桌面整理一下")
 → .pi/wish-machine/state.jsonl:
    事件 wish {"rootId":"w_d018a440","raw":"帮我把桌面整理一下"}
    事件 mode {"mode":"active","wishId":"w_d018a440"}
-\`\`\`
+```
 
 ## 配置
 
-与 pi-goal 的 \`pi-goal.json\` 同构，放在 agent 目录：\`C:\\Users\\<you>\\.pi\\agent\\pi-wish.json\`。没有这个文件就用默认值；写坏了不崩，报 \`invalid\` 并继续用默认值。
+与 pi-goal 的 pi-goal.json 同构，放在 agent 目录：C:\\Users\\<you>\\.pi\\agent\\pi-wish.json。没有这个文件就用默认值；写坏了不崩，报 invalid 并继续用默认值。
 
-\`\`\`json
+```json
 {
   "retryUsageLimits": false,
   "defaultWaitDelayMs": 300000,
@@ -128,17 +179,17 @@ session.prompt("/wish 帮我把桌面整理一下")
   },
   "requireArtifact": true
 }
-\`\`\`
+```
 
 | 键 | 管什么 | 默认 |
 | --- | --- | --- |
-| \`continuationLimits.automaticTurns\` | 一段愿望最多自动续跑几轮，到数就停 | 25 |
-| \`continuationLimits.noProgressTurns\` | 连续几轮没有新愿望/解释/证据就收场 | 3 |
-| \`defaultWaitDelayMs\` | 等待下一次唤醒的默认间隔 | 300000 |
-| \`requireArtifact\` | 外部证据是否必须带产物路径 | true |
-| \`retryUsageLimits\` | 用量上限命中后是否重试 | false |
+| continuationLimits.automaticTurns | 一段愿望最多自动续跑几轮，到数就停 | 25 |
+| continuationLimits.noProgressTurns | 连续几轮没有新愿望/解释/证据就收场 | 3 |
+| defaultWaitDelayMs | 等待下一次唤醒的默认间隔 | 300000 |
+| requireArtifact | 外部证据是否必须带产物路径 | true |
+| retryUsageLimits | 用量上限命中后是否重试 | false |
 
-上下限是硬约束：\`automaticTurns\` 到数后本段愿望自动转 \`paused\`，不会无限跑。
+上下限是硬约束：automaticTurns 到数后本段愿望自动转 paused，不会无限跑。
 
 ## 注入的提示词（最终版，逐字）
 
