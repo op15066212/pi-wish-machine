@@ -2,7 +2,7 @@
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { join } from "node:path";
-import { append, read, verify } from "../../../lib/ledger.mjs";
+import { appendEvent, loadEvents, verifyEvents } from "../../../lib/store.mjs";
 import { currentHashes, judge, pureWish, reduce, resolveText, resolveHash } from "../../../lib/wish.mjs";
 import { addConstraint, constraintBlock, effectiveConstraints } from "../../../lib/constraint.mjs";
 import { MODES, currentMode } from "../../../lib/mode.mjs";
@@ -10,13 +10,11 @@ import { loadSettings } from "../../../lib/config.mjs";
 import { DEFINITION, TOOL_GUIDE, stateBlock } from "../../../lib/prompt.mjs";
 import { randomUUID } from "node:crypto";
 
-const DIR = ".pi/wish-machine";
-const stateFile = (cwd) => join(cwd, DIR, "state.jsonl");
 const newId = (p) => p + "_" + randomUUID().slice(0, 8);
 
-function snapshot(cwd) {
-  const events = read(stateFile(cwd));
-  const chain = verify(stateFile(cwd));
+function snapshot(ctx, pi) {
+  const events = loadEvents(pi, ctx);
+  const chain = verifyEvents(events);
   const state = reduce(events);
   const verdict = judge(state);
   return { events, chain, state, verdict };
@@ -36,9 +34,9 @@ function nthWish(state, n) {
 // 没愿望就返回 undefined，调用方据此把状态栏清掉。
 export const STATUS_KEY = "wish";
 
-export function statusLine(cwd) {
-  const { state, verdict } = snapshot(cwd);
-  const mode = currentMode(read(stateFile(cwd)));
+export function statusLine(ctx, pi) {
+  const { state, verdict } = snapshot(ctx, pi);
+  const mode = currentMode(loadEvents(pi, ctx));
   if (!mode || !state.wishes.length) return undefined;
   const parts = ["愿望 " + mode.mode];
   parts.push(verdict.verdict);
@@ -50,8 +48,8 @@ export function statusLine(cwd) {
   return parts.join(" · ");
 }
 
-function render(cwd) {
-  const { events, state, verdict, chain } = snapshot(cwd);
+function render(ctx, pi) {
+  const { events, state, verdict, chain } = snapshot(ctx, pi);
   if (!state.wishes.length) return "还没有愿望。用 /wish <原话> 登记一条。";
   const lines = [];
   // 只详细展开「当前活跃愿望」；历史愿望各占一行，避免账本越看越长。
@@ -115,7 +113,6 @@ export default function wishMachine(pi: ExtensionAPI) {
   pi.registerCommand("wish", {
     description: "管理当前愿望：/wish [status|amend|pause|off|resume|on|clear|stop] [--tokens N] [原话]",
     handler: async (args, ctx) => {
-      const file = stateFile(ctx.cwd);
       // 参数规则对齐 pi-goal：--tokens 必须在原话之前，支持 100k / 1.5m；
       // 原话只 trim 两端，内部的引号、换行、空格原样保留；上限 4000 字符。
       const parseBudget = (s) => {
@@ -132,19 +129,19 @@ export default function wishMachine(pi: ExtensionAPI) {
       const rawEdge = String(args ?? "").replace(/--tokens\s+[0-9]+(?:\.[0-9]+)?[km]?\b/i, "").trim();
       const WISH_MAX = 4000;
       const tooLong = (s) => s.length > WISH_MAX;
-      const events0 = read(file);
+      const events0 = loadEvents(pi, ctx);
       const state = reduce(events0);
       const mode = currentMode(events0) ?? { mode: MODES.IDLE };
 
       const setMode = (next) => {
-        append(file, "mode", { ...next, at: new Date().toISOString() });
+        appendEvent(pi, ctx, "mode", { ...next, at: new Date().toISOString() });
         refreshStatus();
       };
       // 只在有 TUI 时提示与刷状态栏；RPC / print 模式完全静默，不弹任何东西打扰使用者。
       const refreshStatus = () => {
         if (!ctx.hasUI) return;
         // 宿主版本可能没有状态栏 API：有就刷，没有就当没有。
-        if (typeof ctx.ui?.setStatus === 'function') ctx.ui.setStatus(STATUS_KEY, statusLine(ctx.cwd) ?? undefined);
+        if (typeof ctx.ui?.setStatus === 'function') ctx.ui.setStatus(STATUS_KEY, statusLine(ctx, pi) ?? undefined);
       };
       const say = (t, level = "info") => {
         if (ctx.hasUI) ctx.ui.notify(t, level);
@@ -162,7 +159,7 @@ export default function wishMachine(pi: ExtensionAPI) {
           corrects,
           at: new Date().toISOString(),
         };
-        append(file, "wish", wish);
+        appendEvent(pi, ctx, "wish", wish);
         setMode({
           mode: MODES.ACTIVE,
           wishId: wish.id,
@@ -176,7 +173,7 @@ export default function wishMachine(pi: ExtensionAPI) {
 
       if (!rest) {
         const text =
-          render(ctx.cwd) + "\n模式：" + mode.mode + (mode.tokenBudget ? "，预算 " + mode.tokenBudget + " tokens" : "");
+          render(ctx, pi) + "\n模式：" + mode.mode + (mode.tokenBudget ? "，预算 " + mode.tokenBudget + " tokens" : "");
         say(text, "info");
         // 命令的返回值会被 pi 丢弃（await command.handler(...) 不取返回），真正给 RPC 的只有工具。
         return;
@@ -190,7 +187,7 @@ export default function wishMachine(pi: ExtensionAPI) {
           }
           // 同时 notify（TUI）与 return（RPC / print 模式拿得到文本）。
           const text =
-            render(ctx.cwd) +
+            render(ctx, pi) +
             "\n模式：" + mode.mode +
             (mode.tokenBudget ? "，预算 " + mode.tokenBudget : "") +
             "\n续跑轮数：" + (mode.turns ?? 0);
@@ -320,7 +317,7 @@ export default function wishMachine(pi: ExtensionAPI) {
           }
           const id = newId("w");
           const wish = { id, rootId: id, raw, at: new Date().toISOString() };
-          append(file, "wish", wish);
+          appendEvent(pi, ctx, "wish", wish);
           setMode({ mode: MODES.ACTIVE, wishId: wish.id, rootId: wish.rootId, tokenBudget: budget, turns: 0 });
           say(
             "已开始愿望 " + wish.id + "：「" + raw + "」" + (budget ? "（预算 " + budget + "）" : "") +
@@ -343,7 +340,7 @@ export default function wishMachine(pi: ExtensionAPI) {
     async execute(_id, params, _signal, _onUpdate, ctx) {
       const id = newId("w");
       const wish = { id, rootId: params.rootId ?? id, raw: params.raw, at: new Date().toISOString() };
-      append(stateFile(ctx.cwd), "wish", wish);
+      appendEvent(pi, ctx, "wish", wish);
       return { content: [{ type: "text", text: "已登记 " + wish.id }], details: { wish } };
     },
   });
@@ -361,7 +358,7 @@ export default function wishMachine(pi: ExtensionAPI) {
       predicts: Type.Optional(Type.String({ description: "What observable result would show this explanation is right." })),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      const hashes = currentHashes(reduce(read(stateFile(ctx.cwd))).wishes);
+      const hashes = currentHashes(reduce(loadEvents(pi, ctx)).wishes);
       const ex = {
         id: newId("h"),
         wishId: params.wishId,
@@ -373,7 +370,7 @@ export default function wishMachine(pi: ExtensionAPI) {
         basedOn: hashes.get(params.wishId) ?? null,
         at: new Date().toISOString(),
       };
-      append(stateFile(ctx.cwd), "explanation", ex);
+      appendEvent(pi, ctx, "explanation", ex);
       return { content: [{ type: "text", text: "已登记解释 " + ex.id }], details: { explanation: ex } };
     },
   });
@@ -395,7 +392,7 @@ export default function wishMachine(pi: ExtensionAPI) {
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       // 证据必须挂在存在的解释上：挂错地方以前是静默无效（理论里被跳过），现在直接报错。
-      const state = reduce(read(stateFile(ctx.cwd)));
+      const state = reduce(loadEvents(pi, ctx));
       const target = state.explanations.find((x) => x.id === params.explanationId);
       if (!target) {
         return {
@@ -406,7 +403,7 @@ export default function wishMachine(pi: ExtensionAPI) {
         };
       }
       const ev = { ...params, id: newId("e"), at: new Date().toISOString() };
-      append(stateFile(ctx.cwd), "evidence", ev);
+      appendEvent(pi, ctx, "evidence", ev);
       const counts = ev.kind === "external" && ev.rc === 0;
       return {
         content: [
@@ -431,13 +428,13 @@ export default function wishMachine(pi: ExtensionAPI) {
       explanationId: Type.String({ description: "The stale explanation to rebind." }),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      const state = reduce(read(stateFile(ctx.cwd)));
+      const state = reduce(loadEvents(pi, ctx));
       const ex = state.explanations.find((x) => x.id === params.explanationId);
       if (!ex) {
         return { content: [{ type: "text", text: "找不到这条解释：" + params.explanationId }], details: { ok: false } };
       }
       const basedOn = currentHashes(state.wishes).get(ex.wishId) ?? null;
-      append(stateFile(ctx.cwd), "confirmation", {
+      appendEvent(pi, ctx, "confirmation", {
         id: newId("f"),
         explanationId: ex.id,
         basedOn,
@@ -462,8 +459,7 @@ export default function wishMachine(pi: ExtensionAPI) {
       ),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      const file = stateFile(ctx.cwd);
-      const state = reduce(read(file));
+      const state = reduce(loadEvents(pi, ctx));
       const activeRoot = state.wishes.at(-1)?.rootId ?? null;
       const ws = state.wishes.filter((w) => (w.rootId ?? w.id) === activeRoot);
       if (!ws.length) {
@@ -493,12 +489,12 @@ export default function wishMachine(pi: ExtensionAPI) {
         corrects: target ? target.id : null,
         at: new Date().toISOString(),
       };
-      append(file, "wish", wish);
-      append(file, "mode", {
+      appendEvent(pi, ctx, "wish", wish);
+      appendEvent(pi, ctx, "mode", {
         mode: MODES.ACTIVE,
         wishId: id,
         rootId: activeRoot,
-        tokenBudget: currentMode(read(file))?.tokenBudget,
+        tokenBudget: currentMode(loadEvents(pi, ctx))?.tokenBudget,
         turns: 0,
         at: new Date().toISOString(),
       });
@@ -523,7 +519,7 @@ export default function wishMachine(pi: ExtensionAPI) {
       if (!String(params.reason ?? "").trim()) {
         return { content: [{ type: "text", text: "拒绝：撤回必须带理由。" }], details: { ok: false } };
       }
-      append(stateFile(ctx.cwd), "revision", {
+      appendEvent(pi, ctx, "revision", {
         id: newId("r"),
         targetId: params.targetId,
         reason: params.reason,
@@ -540,24 +536,24 @@ export default function wishMachine(pi: ExtensionAPI) {
       "Read the current wish ledger: the verbatim wish, each candidate explanation with its engine label, the verdict, and the ledger hash-chain state.",
     parameters: Type.Object({}),
     async execute(_id, _params, _signal, _onUpdate, ctx) {
-      return { content: [{ type: "text", text: render(ctx.cwd) }], details: {} };
+      return { content: [{ type: "text", text: render(ctx, pi) }], details: {} };
     },
   });
 
   pi.on("before_agent_start", async (_event, ctx) => {
-    const { state, verdict } = snapshot(ctx.cwd);
+    const { state, verdict } = snapshot(ctx, pi);
     if (!state.wishes.length) return undefined;
     const open = verdict.verdict !== "held";
     // 定义只在本次账本第一次用时注入一次：定义要完整，但不该每轮烧 token。
-    const events = read(stateFile(ctx.cwd));
+    const events = loadEvents(pi, ctx);
     const briefed = events.some((e) => e.kind === "briefing");
     if (!briefed) {
-      append(stateFile(ctx.cwd), "briefing", { at: new Date().toISOString() });
+      appendEvent(pi, ctx, "briefing", { at: new Date().toISOString() });
     }
     const body = [
       ...(briefed ? [] : [DEFINITION, "", "工具：", TOOL_GUIDE, ""]),
       constraintBlock(getAgentDir()),
-      stateBlock(render(ctx.cwd)),
+      stateBlock(render(ctx, pi)),
       "规则：愿望不是目标也不是假设，它不可判；只有 external+rc=0 才算证据；held 才交付，ambiguous 抛回用户，unresolved 不动手。",
       open
         ? "当前判定不是 held：不要宣称完成，也不要直接动手。先补候选解释或外部证据；同级冲突不裁决，只推进无冲突部分。"
@@ -579,16 +575,16 @@ export default function wishMachine(pi: ExtensionAPI) {
     );
     const lastInjection = events.filter((e) => e.kind === "injection").at(-1);
     if (lastInjection && lastInjection.payload.fingerprint === fingerprint) return undefined;
-    append(stateFile(ctx.cwd), "injection", { fingerprint, at: new Date().toISOString() });
+    appendEvent(pi, ctx, "injection", { fingerprint, at: new Date().toISOString() });
     return { message: { customType: "wish-machine", content: body, display: false } };
   });
 
   // 无人值守：这一轮要结束前，判断该不该继续。
   // 有界（元理论：两轮无新证据即收场）——连续两次 settle 没有新增愿望/解释/证据，就不再续跑。
   pi.on("agent_before_settle", async (event, ctx) => {
-    const { state, verdict } = snapshot(ctx.cwd);
+    const { state, verdict } = snapshot(ctx, pi);
     if (!state.wishes.length) return undefined;
-    const events = read(stateFile(ctx.cwd));
+    const events = loadEvents(pi, ctx);
     const mode = currentMode(events);
     // 只有 active 才续跑：paused / cleared / 从未开始，一律不动。
     if (!mode || mode.mode !== MODES.ACTIVE) return undefined;
@@ -603,17 +599,17 @@ export default function wishMachine(pi: ExtensionAPI) {
     const last = events.filter((e) => e.kind === "settle").at(-1);
     const stalled = last && last.payload.progress === progress;
     const stallCount = stalled ? (last.payload.stallCount ?? 0) + 1 : 0;
-    append(stateFile(ctx.cwd), "settle", {
+    appendEvent(pi, ctx, "settle", {
       progress,
       stallCount,
       verdict: verdict.verdict,
       at: new Date().toISOString(),
     });
     if (limits.noProgressTurns !== null && stallCount >= limits.noProgressTurns) {
-      append(stateFile(ctx.cwd), "mode", { mode: MODES.PAUSED, wishId: mode.wishId, tokenBudget: mode.tokenBudget, turns, at: new Date().toISOString() });
+      appendEvent(pi, ctx, "mode", { mode: MODES.PAUSED, wishId: mode.wishId, tokenBudget: mode.tokenBudget, turns, at: new Date().toISOString() });
       return undefined;
     }
-    append(stateFile(ctx.cwd), "mode", { ...mode, turns: turns + 1, at: new Date().toISOString() });
+    appendEvent(pi, ctx, "mode", { ...mode, turns: turns + 1, at: new Date().toISOString() });
 
     return {
       continue: true,

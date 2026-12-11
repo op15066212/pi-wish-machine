@@ -1,10 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJiti } from "jiti";
 import { read } from "../lib/ledger.mjs";
+
+// 账本现在按会话隔离：<agentDir>/pi-wish/sessions/<会话哈希>/state.jsonl。
+// 测试的 ctx 没有 sessionManager，走 cwd 兜底，所以用同样的规则算路径。
+function eventsOf(store) {
+  const last = store.at(-1);
+  return last?.data?.events ?? [];
+}
+
+function ledgerPath(cwd) {
+  const h = createHash("sha256").update(String(cwd), "utf8").digest("hex").slice(0, 16);
+  return join(homedir(), ".pi", "agent", "pi-wish", "sessions", "cwd-" + h, "state.jsonl");
+}
 
 const jiti = createJiti(import.meta.url);
 
@@ -14,19 +28,27 @@ async function load() {
   const tools = new Map();
   const commands = new Map();
   const events = new Map();
+  const store = [];
   const pi = {
+    appendEntry: (customType, data) => store.push({ type: "custom", customType, data }),
     registerTool: (t) => tools.set(t.name, t),
     registerCommand: (n, c) => commands.set(n, c),
     on: (e, h) => events.set(e, h),
     registerMessageRenderer: () => {},
   };
   factory(pi);
-  return { tools, commands, events, pi };
+  return { tools, commands, events, pi, store };
 }
 
-function ctxFor(cwd) {
+function ctxFor(cwd, store = []) {
   const notes = [];
-  return { cwd, hasUI: true, ui: { notify: (m) => notes.push(m), setStatus: () => {} }, notes };
+  return {
+    cwd,
+    hasUI: true,
+    notes,
+    sessionManager: { getBranch: () => store },
+    ui: { notify: (m) => notes.push(m), setStatus: () => {} },
+  };
 }
 
 test("扩展注册了全部工具、命令与两个事件钩子", async () => {
@@ -41,13 +63,13 @@ test("扩展注册了全部工具、命令与两个事件钩子", async () => {
 });
 
 test("愿望 -> 解释 -> 外部证据 => held，且账本落盘", async () => {
-  const { tools } = await load();
+  const { tools, store } = await load();
   const cwd = mkdtempSync(join(tmpdir(), "wish-ext-"));
-  const ctx = ctxFor(cwd);
+  const ctx = ctxFor(cwd, store);
 
   const w = await tools.get("wish_record").execute("1", { raw: "整理桌面" }, null, null, ctx);
   const wishId = w.details.wish.id;
-  assert.ok(existsSync(join(cwd, ".pi/wish-machine/state.jsonl")));
+  assert.ok(eventsOf(store).length > 0);
 
   const h = await tools.get("wish_explain").execute(
     "2",
@@ -71,8 +93,8 @@ test("愿望 -> 解释 -> 外部证据 => held，且账本落盘", async () => {
 });
 
 test("自报证据不构成支持：判定仍是 unresolved", async () => {
-  const { tools } = await load();
-  const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")));
+  const { tools, store } = await load();
+  const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")), store);
   const w = await tools.get("wish_record").execute("1", { raw: "整理桌面" }, null, null, ctx);
   const h = await tools.get("wish_explain").execute("2", { wishId: w.details.wish.id, text: "按类型" }, null, null, ctx);
   const ev = await tools.get("wish_evidence").execute(
@@ -88,16 +110,16 @@ test("自报证据不构成支持：判定仍是 unresolved", async () => {
 });
 
 test("撤回必须带理由，空理由被拒且不落账", async () => {
-  const { tools } = await load();
-  const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")));
+  const { tools, store } = await load();
+  const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")), store);
   const r = await tools.get("wish_revise").execute("1", { targetId: "h_1", reason: "   " }, null, null, ctx);
   assert.equal(r.details.ok, false);
   assert.match(r.content[0].text, /拒绝/);
 });
 
 test("首次注入含愿望定义，第二次不再重复", async () => {
-  const { tools, events } = await load();
-  const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")));
+  const { tools, events, store } = await load();
+  const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")), store);
   const before = events.get("before_agent_start");
   await tools.get("wish_record").execute("1", { raw: "整理桌面" }, null, null, ctx);
 
@@ -111,8 +133,8 @@ test("首次注入含愿望定义，第二次不再重复", async () => {
 });
 
 test("held 时账本显示命令与产物路径", async () => {
-  const { tools } = await load();
-  const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")));
+  const { tools, store } = await load();
+  const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")), store);
   const w = await tools.get("wish_record").execute("1", { raw: "整理桌面" }, null, null, ctx);
   const h = await tools.get("wish_explain").execute("2", { wishId: w.details.wish.id, text: "按类型归档" }, null, null, ctx);
   await tools.get("wish_evidence").execute(
@@ -129,8 +151,8 @@ test("held 时账本显示命令与产物路径", async () => {
 });
 
 test("撤回证据后 held 回退成 unresolved（可废止闭环）", async () => {
-  const { tools } = await load();
-  const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")));
+  const { tools, store } = await load();
+  const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")), store);
   const w = await tools.get("wish_record").execute("1", { raw: "整理桌面" }, null, null, ctx);
   const h = await tools.get("wish_explain").execute("2", { wishId: w.details.wish.id, text: "按类型归档" }, null, null, ctx);
   const ev = await tools.get("wish_evidence").execute(
@@ -156,25 +178,25 @@ test("撤回证据后 held 回退成 unresolved（可废止闭环）", async () 
 
 
 async function cmdCtx() {
-  const { commands } = await load();
+  const { commands, tools, events, store } = await load();
   const cwd = mkdtempSync(join(tmpdir(), "wish-cmd-"));
   const notes = [];
-  const ctx = { cwd, hasUI: true, ui: { notify: (m) => notes.push(String(m)), setStatus: () => {} } };
+  const ctx = { cwd, hasUI: true, sessionManager: { getBranch: () => store }, ui: { notify: (m) => notes.push(String(m)), setStatus: () => {} } };
   const run = (args) => commands.get("wish").handler(args, ctx);
-  return { run, notes, cwd };
+  return { run, notes, cwd, store, tools, events };
 }
 
 test("命令族：开始 -> 追加更正 -> 暂停/恢复 -> 清除", async () => {
-  const { run, notes, cwd } = await cmdCtx();
+  const { run, notes, cwd, store } = await cmdCtx();
   await run("帮我把桌面整理一下");
   assert.match(notes.at(-1), /已开始愿望/);
 
-  const ledger = read(join(cwd, ".pi/wish-machine/state.jsonl"));
+  const ledger = eventsOf(store);
   const first = ledger.find((e) => e.kind === "wish").payload;
   assert.equal(first.rootId, first.id, "首条原话自己就是 rootId");
 
   await run("amend 只动图片和文档，别的不碰");
-  const wishes = read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "wish");
+  const wishes = eventsOf(store).filter((e) => e.kind === "wish");
   assert.equal(wishes.length, 2, "追加更正不删旧原话");
   assert.equal(wishes[1].payload.rootId, first.rootId, "追加的原话挂在同一个愿望上");
   assert.equal(wishes[1].payload.corrects, first.id, "记下它更正的是哪一句");
@@ -203,10 +225,10 @@ test("没有活跃愿望时 pause 给出警告而不是假装暂停", async () =
 
 
 test("追加默认只是补充：两句都生效，求解原文是两句拼接", async () => {
-  const { run, notes, cwd } = await cmdCtx();
+  const { run, notes, cwd, store } = await cmdCtx();
   await run("帮我把桌面整理一下");
   await run("amend 只动图片和文档");
-  const ledger = read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "wish");
+  const ledger = eventsOf(store).filter((e) => e.kind === "wish");
   assert.equal(ledger.length, 2, "两句原文都在");
   assert.equal(ledger[1].payload.relation, "refines");
 
@@ -218,9 +240,8 @@ test("追加默认只是补充：两句都生效，求解原文是两句拼接",
 });
 
 test("改口：模型用 wish_amend 指定取代哪句（用户只说自然语言）", async () => {
-  const { run, notes, cwd } = await cmdCtx();
-  const { tools } = await load();
-  const ctx = { cwd, hasUI: true, ui: { notify: () => {}, setStatus: () => {} } };
+  const { run, notes, cwd, store, tools } = await cmdCtx();
+  const ctx = { cwd, hasUI: true, sessionManager: { getBranch: () => store }, ui: { notify: () => {}, setStatus: () => {} } };
 
   await run("整理桌面");
   // 用户补一句自然语言；模型判断这是改口，于是传 supersedes: "1"（账本里显示的编号）
@@ -233,13 +254,12 @@ test("改口：模型用 wish_amend 指定取代哪句（用户只说自然语�
   assert.match(out, /已废止：整理桌面/);
   assert.doesNotMatch(out.split("求解用原文")[1], /整理桌面/, "被废止的原话不进求解原文");
   assert.match(out.split("求解用原文")[1], /只删临时文件/);
-  assert.equal(read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "wish").length, 2, "废止不等于删除");
+  assert.equal(eventsOf(store).filter((e) => e.kind === "wish").length, 2, "废止不等于删除");
 });
 
 test("改口也可以按原文片段指定，不用记编号", async () => {
-  const { run, cwd } = await cmdCtx();
-  const { tools } = await load();
-  const ctx = { cwd, hasUI: true, ui: { notify: () => {}, setStatus: () => {} } };
+  const { run, cwd, store, tools } = await cmdCtx();
+  const ctx = { cwd, hasUI: true, sessionManager: { getBranch: () => store }, ui: { notify: () => {}, setStatus: () => {} } };
   await run("整理桌面");
   const am = await tools.get("wish_amend").execute("1", { raw: "只动图片", supersedes: "整理桌面" }, null, null, ctx);
   assert.equal(am.details.wish.relation, "supersedes");
@@ -251,12 +271,11 @@ test("改口也可以按原文片段指定，不用记编号", async () => {
 
 
 test("原文一变，基于旧原文的解释变 stale，判定回退（不删解释）", async () => {
-  const { run, cwd } = await cmdCtx();
-  const { tools } = await load();
-  const ctx = { cwd, hasUI: true, ui: { notify: () => {}, setStatus: () => {} } };
+  const { run, cwd, store, tools } = await cmdCtx();
+  const ctx = { cwd, hasUI: true, sessionManager: { getBranch: () => store }, ui: { notify: () => {}, setStatus: () => {} } };
 
   await run("整理桌面");
-  const w = read(join(cwd, ".pi/wish-machine/state.jsonl")).find((e) => e.kind === "wish").payload;
+  const w = eventsOf(store).find((e) => e.kind === "wish").payload;
   const h = await tools.get("wish_explain").execute("1", { wishId: w.rootId, text: "按类型归档" }, null, null, ctx);
   await tools.get("wish_evidence").execute(
     "2",
@@ -272,18 +291,17 @@ test("原文一变，基于旧原文的解释变 stale，判定回退（不删�
   await run("amend 只动图片");
   const after = await tools.get("wish_status").execute("4", {}, null, null, ctx);
   assert.match(after.content[0].text, /判定：unresolved/, "旧解释不再自动生效");
-  const exs = read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "explanation");
+  const exs = eventsOf(store).filter((e) => e.kind === "explanation");
   assert.equal(exs.length, 1, "stale 不等于删除");
 });
 
 
 test("stale 的解释可以 wish_confirm 重新确认，回到 held；不改历史", async () => {
-  const { run, cwd } = await cmdCtx();
-  const { tools } = await load();
-  const ctx = { cwd, hasUI: true, ui: { notify: () => {}, setStatus: () => {} } };
+  const { run, cwd, store, tools } = await cmdCtx();
+  const ctx = { cwd, hasUI: true, sessionManager: { getBranch: () => store }, ui: { notify: () => {}, setStatus: () => {} } };
 
   await run("整理桌面");
-  const w = read(join(cwd, ".pi/wish-machine/state.jsonl")).find((e) => e.kind === "wish").payload;
+  const w = eventsOf(store).find((e) => e.kind === "wish").payload;
   const h = await tools.get("wish_explain").execute("1", { wishId: w.rootId, text: "按类型归档" }, null, null, ctx);
   await tools.get("wish_evidence").execute(
     "2",
@@ -302,7 +320,7 @@ test("stale 的解释可以 wish_confirm 重新确认，回到 held；不改历�
   const after = (await tools.get("wish_status").execute("6", {}, null, null, ctx)).content[0].text;
   assert.match(after, /判定：held/, "确认后重新参与判定");
 
-  const ledger = read(join(cwd, ".pi/wish-machine/state.jsonl"));
+  const ledger = eventsOf(store);
   assert.equal(ledger.filter((e) => e.kind === "explanation").length, 1, "没有新建解释，只追加确认");
   assert.equal(ledger.filter((e) => e.kind === "confirmation").length, 1);
 
@@ -312,13 +330,12 @@ test("stale 的解释可以 wish_confirm 重新确认，回到 held；不改历�
 
 
 test("续跑：paused 不续跑；无进展到上限就收场；有进展才继续", async () => {
-  const { run, cwd } = await cmdCtx();
-  const { tools, events } = await load();
-  const ctx = { cwd, hasUI: true, ui: { notify: () => {}, setStatus: () => {} } };
+  const { run, cwd, store, tools, events } = await cmdCtx();
+  const ctx = { cwd, hasUI: true, sessionManager: { getBranch: () => store }, ui: { notify: () => {}, setStatus: () => {} } };
   const settle = events.get("agent_before_settle");
 
   await run("整理桌面");
-  const w = read(join(cwd, ".pi/wish-machine/state.jsonl")).find((e) => e.kind === "wish").payload;
+  const w = eventsOf(store).find((e) => e.kind === "wish").payload;
   await tools.get("wish_explain").execute("1", { wishId: w.rootId, text: "按类型归档" }, null, null, ctx);
 
   // 第一次 settle：有活跃愿望、无 held → 继续
@@ -330,7 +347,7 @@ test("续跑：paused 不续跑；无进展到上限就收场；有进展才继�
   for (let i = 0; i < 8; i += 1) last = await settle({ entries: [] }, ctx);
   assert.equal(last, undefined, "连续无进展后应停止续跑");
 
-  const mode = read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "mode").at(-1);
+  const mode = eventsOf(store).filter((e) => e.kind === "mode").at(-1);
   assert.equal(mode.payload.mode, "paused", "到上限后自动暂停");
 
   // 暂停状态下永不续跑
@@ -346,10 +363,10 @@ test("续跑：paused 不续跑；无进展到上限就收场；有进展才继�
 
 
 test("证据挂到不存在的解释上：报错且不落账", async () => {
-  const { tools } = await load();
+  const { tools, store } = await load();
   const cwd = mkdtempSync(join(tmpdir(), "wish-bad-"));
-  const ctx = ctxFor(cwd);
-  const before = read(join(cwd, ".pi/wish-machine/state.jsonl")).length;
+  const ctx = ctxFor(cwd, store);
+  const before = eventsOf(store).length;
   const r = await tools.get("wish_evidence").execute(
     "1",
     { explanationId: "h_nope", kind: "external", command: "ls", rc: 0 },
@@ -359,11 +376,11 @@ test("证据挂到不存在的解释上：报错且不落账", async () => {
   );
   assert.equal(r.details.ok, false);
   assert.match(r.content[0].text, /找不到这条解释/);
-  assert.equal(read(join(cwd, ".pi/wish-machine/state.jsonl")).length, before, "没落账");
+  assert.equal(eventsOf(store).length, before, "没落账");
 });
 
 test("没有 UI 时完全静默（RPC 模式不弹通知）", async () => {
-  const { commands } = await load();
+  const { commands, store } = await load();
   const cwd = mkdtempSync(join(tmpdir(), "wish-noui-"));
   const notes = [];
   const ctx = { cwd, hasUI: false, ui: { notify: (m) => notes.push(String(m)), setStatus: () => {} } };
@@ -373,9 +390,9 @@ test("没有 UI 时完全静默（RPC 模式不弹通知）", async () => {
 });
 
 test("多条不互斥的解释同时站住 => held（都能交付），不是 ambiguous", async () => {
-  const { tools } = await load();
+  const { tools, store } = await load();
   const cwd = mkdtempSync(join(tmpdir(), "wish-multi-"));
-  const ctx = ctxFor(cwd);
+  const ctx = ctxFor(cwd, store);
   const w = await tools.get("wish_record").execute("1", { raw: "整理桌面和下载" }, null, null, ctx);
   const a = await tools.get("wish_explain").execute("2", { wishId: w.details.wish.rootId, text: "整理桌面", about: "target", value: "desktop" }, null, null, ctx);
   const b = await tools.get("wish_explain").execute("3", { wishId: w.details.wish.rootId, text: "整理下载", about: "target", value: "downloads" }, null, null, ctx);
@@ -387,30 +404,30 @@ test("多条不互斥的解释同时站住 => held（都能交付），不是 am
 
 
 test("--tokens 支持 100k / 1.5m 写法，且必须在原话之前", async () => {
-  const { run, cwd } = await cmdCtx();
+  const { run, cwd, store } = await cmdCtx();
   await run("--tokens 100k 整理桌面");
-  const mode = read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "mode").at(-1);
+  const mode = eventsOf(store).filter((e) => e.kind === "mode").at(-1);
   assert.equal(mode.payload.tokenBudget, 100000);
 
-  const { run: run2, cwd: cwd2 } = await cmdCtx();
+  const { run: run2, cwd: cwd2, store: store2 } = await cmdCtx();
   await run2("--tokens 1.5m 整理桌面");
-  const mode2 = read(join(cwd2, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "mode").at(-1);
+  const mode2 = eventsOf(store2).filter((e) => e.kind === "mode").at(-1);
   assert.equal(mode2.payload.tokenBudget, 1500000);
 });
 
 test("原话只 trim 两端，内部换行与引号原样保存", async () => {
-  const { run, cwd } = await cmdCtx();
+  const { run, cwd, store } = await cmdCtx();
   await run('   他说"别动 C 盘"，然后停了   ');
-  const w = read(join(cwd, ".pi/wish-machine/state.jsonl")).find((e) => e.kind === "wish").payload;
+  const w = eventsOf(store).find((e) => e.kind === "wish").payload;
   assert.equal(w.raw, '他说"别动 C 盘"，然后停了');
 });
 
 test("原话超过 4000 字被拒，不落账", async () => {
-  const { run, notes, cwd } = await cmdCtx();
-  const before = read(join(cwd, ".pi/wish-machine/state.jsonl")).length;
+  const { run, notes, cwd, store } = await cmdCtx();
+  const before = eventsOf(store).length;
   await run("x".repeat(4001));
   assert.match(notes.at(-1), /超过 4000 字上限/);
-  assert.equal(read(join(cwd, ".pi/wish-machine/state.jsonl")).length, before);
+  assert.equal(eventsOf(store).length, before);
 });
 
 test("状态类命令拒绝尾随参数", async () => {

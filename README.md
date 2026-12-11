@@ -110,6 +110,13 @@ pi install ./pi-wish-machine
 完整语义见 [docs/settings.md](./docs/settings.md)。要点：上限**真的会停**，到数自动转 `paused`；
 `/wish resume` 会把轮数清零，否则一旦撞过上限，之后每次恢复都会立刻又撞。
 
+## 🔒 安全与隐私
+
+- **账本里有你的原话**：愿望逐字存在**当前会话的 entry** 里（`pi.appendEntry("wish-state", …)`），不在项目目录落文件，也不跨会话共享。
+- **不外发**：插件本身不发任何网络请求；唯一的第三方是 npm 依赖 `@tuprolog/arg2p`（本地跑）。
+- **全局约束**在 `~/.pi/agent/pi-wish/constraints.jsonl`（跨会话共享，因为约束约束的是「你这个人怎么干活」，不是某一次愿望）。
+- **无凭据处理**：插件不读环境变量里的密钥，也不把它写进账本。
+
 ## 📊 状态栏
 
 有 UI 时插件在状态栏留一行：`愿望 active · held 0 · und 1 · 300t · 轮 2`。
@@ -122,7 +129,7 @@ pi install ./pi-wish-machine
 
 ## 🔁 会话与 reload
 
-账本落在 `<cwd>/.pi/wish-machine/state.jsonl`：换目录就是另一段愿望，同一目录重开会话仍能接着看。
+账本存在**会话 entry**（`pi.appendEntry`）：换会话看不到上一个会话的愿望；同一会话重载扩展接着看；一个会话里可以有多个愿望。
 扩展被 reload 后不重放任何副作用——所有状态都在账本里，重放等价于重读文件。
 
 ## ✅ 怎么判定
@@ -142,6 +149,22 @@ pi install ./pi-wish-machine
 仍有进展。连续 `noProgressTurns` 轮没新证据就自动 `paused`。
 细节见 [docs/continuation-lifecycle.md](./docs/continuation-lifecycle.md)。
 
+## 🚧 受阻
+
+愿望**没有「受阻」这个状态**，这是刻意的：愿望不可判，就不该有「它被卡住了」这种断言。
+
+「缺外部前提」写在证据层：
+
+- 命令跑了但 `rc` 非 0 → 记一条不算支持的证据，判定仍是 `unresolved`；
+- 命令跑不了（外部环境缺东西）→ 同样记一条，理由写清缺哪一步；
+- 真正要「停下等人」时，用 `wish_status` 把缺口列出来，交回给用户，而不是编一个 blocked 状态。
+
+## 🛑 中断与排队输入
+
+- 按 Esc 中断时 `agent_before_settle` 会被跳过，插件干脆不被调用——不存在「中断后还硬续跑」。
+- 中断不改账本：已写入的愿望、解释、证据都留着；重新说话时 `before_agent_start` 照常注入当前状态。
+- 在模型正忙时输入的新话会进队列，等这一轮结束才处理；插件不提前消费它，也不把它当证据。
+
 ## 🖥️ RPC 模式（没有 TUI）
 
 命令只改状态，**不返回文本**——pi 调 `await command.handler(args, ctx)` 时丢弃返回值，扩展改不了。
@@ -159,6 +182,13 @@ pi install ./pi-wish-machine
 | 推理 | 自研审计 | 全交给 Arg2P（ASPIC+） |
 
 用法（命令骨架、配置键、状态栏、docs 分工）刻意对齐；机制不照搬，因为语义不同。
+
+## 🤝 与其他工作流共存
+
+- 装在同一台机器上与其他扩展并存不冲突：状态栏用独立的 `wish` 键，不覆盖别人的。
+- 不弹模态框、不抢焦点、不改 system prompt；无 UI 时完全静默。
+- 不自己起模型调用、不起子进程、不起服务——续跑只借用 pi 的 `agent_before_settle`。
+- 与 pi-goal 同时装也可以：那边管「目标必须达成」，这边管「愿望怎么解释」，两者各自读自己的账本。
 
 ## 🧠 插件是怎么工作的（机制）
 
@@ -288,7 +318,7 @@ tests 15   pass 15   fail 0
 | AGM 的 minimality / recovery | 只做到"撤回 + 级联重算" | 收缩不保证最小，也不保证 recovery |
 | 标准 Dung extension（preferred / stable） | 只有 Arg2P 给的 grounded 式标签 | 更精细的语义没算 |
 | npm 发布 | 只能本地路径安装 | `pi install npm:pi-wish-machine` 现在会失败 |
-| 多会话共享账本 | 账本按 cwd 落在 `.pi/wish-machine/state.jsonl` | 换目录就看不到旧愿望 |
+| token 预算 | `/wish --tokens N` 只记进 mode，不计量也不中断 | 预算到点不会自动停；靠 `automaticTurns` 兜底 |
 | token 预算 | `/wish --tokens N` 只记进 mode，不计量也不中断 | 预算到点不会自动停；要靠 `automaticTurns` 兜底 |
 
 ## 复用声明
@@ -301,6 +331,10 @@ const g = Arg2p.of("f1 :=> d.\nf2 :=> -d.").graphs()[0];
 ```
 
 本仓只做三件薄事：领域到 ASPIC+ 理论的翻译（`lib/arg2p-adapter.mjs`）、事件账本（`lib/ledger.mjs`）、pi 扩展壳（`.pi/extensions/wish-machine/index.ts`）。
+
+## 🔎 关键词
+
+`pi-package` · `pi` · `coding-agent` · `defeasible` · `wish` · `aspic` · `argumentation` · `belief-revision`
 
 ## 许可
 

@@ -46,7 +46,7 @@
 /wish status     # 同上，另加模式、预算、续跑轮数
 ```
 
-账本在 `<cwd>/.pi/wish-machine/state.jsonl`，append-only 带哈希链；改任何一条都会报出第几行对不上。
+账本存在**当前会话的 entry**（`pi.appendEntry("wish-state", { events })`），append-only 带哈希链；改任何一条都会报出第几行对不上。会话之间不共享；一个会话里可以有多个愿望。
 
 ## 从旧版本迁移
 
