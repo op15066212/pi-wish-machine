@@ -42,7 +42,7 @@ description: 用户给一句愿望时使用。愿望是一句待解释的话，�
 
 | 判定 | 含义 | 你该做什么 |
 | --- | --- | --- |
-| `held` | 恰有一条解释站住 | 交付它的产物，附命令与 rc |
+| `held` | 站住的解释：一条，或多条彼此不互斥 | 交付它（们）的产物，附命令与 rc |
 | `ambiguous` | 多条互斥解释同时站住，或攻击未决 | 不裁决，只推进无冲突部分，并问用户 |
 | `unresolved` | 没有任何解释取得外部证据 | 不动手；提解释或去取证 |
 
@@ -55,6 +55,11 @@ description: 用户给一句愿望时使用。愿望是一句待解释的话，�
 - 改原话让它更好看。错：只能追加更正。
 
 ## 命令
+
+- `/wish <原话>` 登记愿望；`/wish status` 看账本；`/wish amend <原话>` 补充一句。
+- `/wish pause`（别名 `off`）、`/wish resume`（别名 `on`）、`/wish clear`（别名 `stop`）。
+- `/wish keep <一句约束>` / `/wish keeps` / `/wish drop <第几条>`：约束不是愿望，同样可废止。
+- 工具：`wish_record`、`wish_explain`、`wish_evidence`、`wish_status`、`wish_revise`、`wish_amend`（改口时带 `supersedes`）、`wish_confirm`（原文变后重新确认旧解释）。
 
 - `/wish <原话>` 登记愿望；不带参数显示当前账本。
 - 账本在 `.pi/wish-machine/state.jsonl`，append-only 带哈希链；改动任何一条都会在 `wish_status` 里报出来。

@@ -175,8 +175,9 @@ export default function wishMachine(pi: ExtensionAPI) {
             say("没有可恢复的愿望（模式：" + mode.mode + "）。", "warn");
             return;
           }
-          setMode({ mode: "active", wishId: mode.wishId, rootId: mode.rootId, tokenBudget: mode.tokenBudget, turns: mode.turns ?? 0 });
-          say("已恢复：" + mode.wishId + "。", "info");
+          // 恢复算新的一段：续跑轮数清零，否则一旦到过上限，之后每次恢复都会立刻又到上限。
+          setMode({ mode: "active", wishId: mode.wishId, rootId: mode.rootId, tokenBudget: mode.tokenBudget, turns: 0 });
+          say("已恢复：" + mode.wishId + "（续跑轮数从 0 重新算）。", "info");
           return;
         }
         case "clear":
@@ -214,7 +215,11 @@ export default function wishMachine(pi: ExtensionAPI) {
           const target =
             Number.isInteger(asIndex) && asIndex >= 1
               ? effective[asIndex - 1] ?? null
-              : effective.find((c) => c.raw.includes(key)) ?? null;
+            : (() => {
+                // 片段匹配必须唯一：命中多条时不能猜，让用户改用编号。
+                const hits = effective.filter((c) => c.raw.includes(key));
+                return hits.length === 1 ? hits[0] : null;
+              })();
           if (!target) {
             say("没有找到这条约束：" + key + "。用 /wish keeps 看编号。", "warn");
             return;
@@ -330,7 +335,18 @@ export default function wishMachine(pi: ExtensionAPI) {
       note: Type.Optional(Type.String({ description: "One line on what this shows." })),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      const ev = { id: newId("e"), ...params, at: new Date().toISOString() };
+      // 证据必须挂在存在的解释上：挂错地方以前是静默无效（理论里被跳过），现在直接报错。
+      const state = reduce(read(stateFile(ctx.cwd)));
+      const target = state.explanations.find((x) => x.id === params.explanationId);
+      if (!target) {
+        return {
+          content: [
+            { type: "text", text: "找不到这条解释：" + params.explanationId + "。先用 wish_explain 登记，或 wish_status 看现有解释。" },
+          ],
+          details: { ok: false },
+        };
+      }
+      const ev = { ...params, id: newId("e"), at: new Date().toISOString() };
       append(stateFile(ctx.cwd), "evidence", ev);
       const counts = ev.kind === "external" && ev.rc === 0;
       return {

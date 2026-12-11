@@ -13,7 +13,7 @@
 ## 改完跑什么
 
 \`\`\`sh
-npm test                      # 15 项，必须全绿
+npm test                      # 26 项，必须全绿
 npm run load                  # 扩展能否被 pi 加载
 \`\`\`
 
