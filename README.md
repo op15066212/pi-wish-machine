@@ -129,7 +129,7 @@ pi install ./pi-wish-machine
 
 ## 🔁 会话与 reload
 
-账本存在**会话 entry**（`pi.appendEntry`）：换会话看不到上一个会话的愿望；同一会话重载扩展接着看；一个会话里可以有多个愿望。
+账本存在**会话 entry**（`pi.appendEntry`），每条状态都带一个 16 位的**会话哈希**（`data.session`），所以：换会话看不到上一个会话的愿望；同一会话重载扩展接着看；一个会话里可以有多个愿望。哈希来自 `sessionManager.getSessionId()`，没有 session id 时按工作目录稳定兜底。
 扩展被 reload 后不重放任何副作用——所有状态都在账本里，重放等价于重读文件。
 
 ## ✅ 怎么判定

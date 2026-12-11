@@ -1,5 +1,12 @@
 # 变更记录
 
+## 0.3.0 — 状态改存会话 entry
+
+- 存储换成会话 entry：`pi.appendEntry("wish-state", { session, events })`，读取走 `ctx.sessionManager.getBranch()`。不再落项目文件，不再自己算哈希目录（删掉了 `lib/session.mjs`）。
+- 每条状态带 16 位**会话哈希**（`data.session`）：一个会话一个哈希，审计时能直接说出账本属于哪个会话。
+- 会话之间不共享愿望；**一个会话里可以有多个愿望**（不强制替换）。
+- 测试改成同一套 fake pi（`appendEntry` + `getBranch`），新增一条会话哈希不可混淆的测试。
+
 ## 0.2.0 — 用法对齐 pi-goal
 
 - 命令参数规则：`--tokens` 写在原话之前，支持 `100k` / `1.5m`；原话只 trim 两端，内部换行与引号原样保留；上限 4000 字。

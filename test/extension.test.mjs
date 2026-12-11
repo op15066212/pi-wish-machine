@@ -441,3 +441,36 @@ test("状态类命令拒绝尾随参数", async () => {
   assert.match(notes.at(-1), /不接受参数/);
 });
 
+
+test("每条状态都带会话哈希，且不同会话哈希不同", async () => {
+  const { tools, store } = await load();
+  const cwd = mkdtempSync(join(tmpdir(), "wish-hash-"));
+  const mk = (sessionId) => {
+    const s = [];
+    return {
+      store: s,
+      ctx: {
+        cwd,
+        hasUI: false,
+        sessionManager: { getBranch: () => s, getSessionId: () => sessionId },
+        ui: { notify: () => {}, setStatus: () => {} },
+      },
+    };
+  };
+  const a = mk("session-aaa");
+  const b = mk("session-bbb");
+  // 重新注册到各自的 store：用同一个 pi 无法分派，直接调 store 层验证哈希
+  const { sessionHash } = await import("../lib/store.mjs");
+  const ha = sessionHash(a.ctx);
+  const hb = sessionHash(b.ctx);
+  assert.match(ha, /^[0-9a-f]{16}$/);
+  assert.notEqual(ha, hb, "不同会话必须不同哈希");
+  assert.equal(sessionHash({ cwd, sessionManager: {} }), sessionHash({ cwd, sessionManager: {} }), "没有 sessionId 时按 cwd 稳定兜底");
+
+  // 真实写入后 entry 里带这个哈希
+  const ctx = ctxFor(cwd, store);
+  await tools.get("wish_record").execute("1", { raw: "带哈希的愿望" }, null, null, ctx);
+  const entry = store.at(-1);
+  assert.match(String(entry.data.session), /^[0-9a-f]{16}$/);
+});
+
