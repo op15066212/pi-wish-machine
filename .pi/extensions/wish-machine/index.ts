@@ -90,7 +90,8 @@ function render(ctx, pi) {
   for (const k of history) groups.delete(k);
   for (const [rootId, ws] of groups) {
     const { pure, revoked } = pureWish(ws);
-    lines.push("愿望（逐字原话，共 " + ws.length + " 句；生效 " + pure.length + " 句）：");
+    // 愿望 id 必须露出来：不然提解释、记证据时没有可引用的名字，绑错到历史愿望上也没人发现。
+    lines.push("愿望 · " + rootId + "（逐字原话，共 " + ws.length + " 句；生效 " + pure.length + " 句）：");
     // 账本行按 60 字截断：原话全文仍逐字存在 events 里，界面只防止撑爆。
     pure.forEach((w, i) => lines.push("  [" + (i + 1) + "] " + brief(w.raw, 60)));
     for (const w of revoked) lines.push("  × 已废止：" + brief(w.raw, 60) + (w.corrects ? "（被之后的话取代）" : ""));
@@ -102,15 +103,18 @@ function render(ctx, pi) {
       lines.push("  （原文 " + displayWidth(solved) + " 列，界面已截断；账本里是逐字全文）");
     }
     const exs = state.explanations.filter((x) => x.wishId === rootId || ws.some((w) => w.id === x.wishId));
+    // 绑到别的愿望上的解释不能静默丢掉：单独说一句，否则会出现「判定 held 但解释：无」。
+    const stray = state.explanations.filter((x) => !exs.includes(x) && !x.retracted);
     if (!exs.length) {
       lines.push("  解释：无 —— 未消解，先提出候选解释，不要直接动手。");
+      if (stray.length) lines.push("  注意：有 " + stray.length + " 条解释绑在别的愿望上，用 wish_explain 带本愿望 id 重提。");
       continue;
     }
     for (const ex of exs) {
       const row = verdict.rows.find((r) => r.id === ex.id);
       const isStale = (verdict.stale ?? []).some((s) => s.id === ex.id);
       const label = isStale ? "stale" : (row?.label ?? "none");
-      lines.push("  " + label.padEnd(5) + " " + ex.id + "  " + ex.text + (isStale ? "（原文已变，需重新确认）" : ""));
+      lines.push("  " + label.padEnd(5) + " " + ex.id + "  " + brief(ex.text, 58) + (isStale ? "（原文已变，需重新确认）" : ""));
       for (const evId of row?.evidence ?? []) {
         const ev = state.evidence.find((x) => x.id === evId);
         if (!ev) continue;
@@ -609,6 +613,66 @@ export default function wishMachine(pi: ExtensionAPI) {
     },
   });
 
+  // 交付出口：照 pi-goal 的 goal_complete —— 不是「模型说完成就算完成」，
+  // 而是引擎判定 held 才允许交付；判定不是 held 一律拒，并把当前判定说清楚。
+  pi.registerTool({
+    name: "wish_deliver",
+    label: "Deliver Wish Outcome",
+    description:
+      "Deliver the outcome of the held explanation. Allowed only when wish_status shows verdict held: the argumentation engine re-judges on every call, so self-reported completion is rejected. Pass wishId only to reject stale turns; omit it to use the current wish.",
+    parameters: Type.Object({
+      wishId: Type.Optional(
+        Type.String({ description: "The current wish id shown in the ledger. Used only to reject stale deliveries from older turns." }),
+      ),
+      summary: Type.String({
+        minLength: 1,
+        maxLength: 2000,
+        description: "What was delivered, and which command + rc + artifact proved it. Not for partial progress or unverified work.",
+      }),
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const { state, verdict } = snapshot(ctx, pi);
+      const mode = currentMode(loadEvents(pi, ctx));
+      const reject = (why) => ({
+        content: [{ type: "text", text: "拒绝交付：" + why + "\n\n" + render(ctx, pi) }],
+        details: { delivered: false, reason: why },
+        isError: true,
+      });
+
+      if (!mode || mode.mode === MODES.CLEARED) return reject("没有活跃愿望。");
+      const wid = params.wishId ?? mode.wishId;
+      if (wid !== mode.wishId && wid !== mode.rootId) {
+        return reject("wishId " + wid + " 不是当前愿望（防旧轮次误报）。");
+      }
+      if (verdict.verdict !== "held") {
+        return reject("判定是 " + verdict.verdict + "（held " + verdict.held.length + " / undecided " + verdict.undecided.length + "），只有 held 才能交付。");
+      }
+
+      const held = verdict.held.map((h) => h.id);
+      const summary = String(params.summary ?? "").trim();
+      appendEvent(pi, ctx, "deliver", {
+        wishId: mode.wishId,
+        verdict: verdict.verdict,
+        held,
+        summary,
+        at: new Date().toISOString(),
+      });
+      // setMode/say 是命令 handler 内的局部函数，工具作用域里没有：直接写事件。
+      appendEvent(pi, ctx, "mode", { mode: MODES.CLEARED, wishId: mode.wishId, rootId: mode.rootId });
+      if (ctx.hasUI) ctx.ui.notify("已交付 · " + held.length + " 条 held 解释", "info");
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: "已交付（判定 held，" + held.length + " 条解释站住）：" + held.join("、") + "\n\n" + summary,
+          },
+        ],
+        details: { delivered: true, held, summary },
+      };
+    },
+  });
+
   pi.on("before_agent_start", async (_event, ctx) => {
     const { state, verdict } = snapshot(ctx, pi);
     if (!state.wishes.length) return undefined;
@@ -650,6 +714,13 @@ export default function wishMachine(pi: ExtensionAPI) {
 
   // 无人值守：这一轮要结束前，判断该不该继续。
   // 有界（元理论：两轮无新证据即收场）——连续两次 settle 没有新增愿望/解释/证据，就不再续跑。
+  // 会话开始时把状态栏接上：不然重启 pi 之后状态栏一直是空的，用户以为扩展没加载。
+  pi.on("session_start", async (_event, ctx) => {
+    if (!ctx.hasUI) return;
+    if (typeof ctx.ui?.setStatus !== "function") return;
+    ctx.ui.setStatus(STATUS_KEY, statusLine(ctx, pi) ?? undefined);
+  });
+
   pi.on("agent_before_settle", async (event, ctx) => {
     const { state, verdict } = snapshot(ctx, pi);
     if (!state.wishes.length) return undefined;

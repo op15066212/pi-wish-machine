@@ -93,6 +93,7 @@ pi install ./pi-wish-machine
 | `wish_confirm` | 原文变了之后旧解释变 `stale`；仍成立就用它重新绑定当前原文 |
 | `wish_revise` | 撤回一条解释或证据，**必须带理由**，依赖它的结论自动失效 |
 | `wish_status` | 读当前账本与判定 |
+| `wish_deliver` | 交付 held 解释的产物；判定不是 held 就拒（自报完成不算） |
 
 ## ⚙️ 配置
 
@@ -157,7 +158,7 @@ pi install ./pi-wish-machine
 
 - 命令跑了但 `rc` 非 0 → 记一条不算支持的证据，判定仍是 `unresolved`；
 - 命令跑不了（外部环境缺东西）→ 同样记一条，理由写清缺哪一步；
-- 真正要「停下等人」时，用 `wish_status` 把缺口列出来，交回给用户，而不是编一个 blocked 状态。
+- 真正要「停下等人」时，用 `wish_status` 把缺口列出来，交回给用户；判定不是 `held` 时 `wish_deliver` 会直接拒，不给「我自己觉得做完了」留后门。
 
 ## 🛑 中断与排队输入
 
@@ -212,6 +213,7 @@ wish_amend({supersedes})→ 账本: wish{relation:supersedes, corrects}
 wish_explain            → 账本: explanation{wishId, basedOn=求解原文哈希}
 wish_evidence           → 账本: evidence{kind, command, rc, artifact}
 wish_status             → 读账本 → judge() → held / ambiguous / unresolved
+wish_deliver            → 判定 held 才放行 → 写 deliver + 收场
 ```
 
 判定这一步不含自研推理：`judge()` 把「解释 + 证据」编译成 ASPIC+ 理论，交给 Arg2P 算 `labellings`，

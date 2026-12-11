@@ -59,11 +59,12 @@ test("扩展注册了全部工具、命令与两个事件钩子", async () => {
   const { tools, commands, events } = await load();
   assert.deepEqual(
     [...tools.keys()].sort(),
-    ["wish_amend", "wish_confirm", "wish_evidence", "wish_explain", "wish_record", "wish_revise", "wish_status"],
+    ["wish_amend", "wish_confirm", "wish_deliver", "wish_evidence", "wish_explain", "wish_record", "wish_revise", "wish_status"],
   );
   assert.ok(commands.has("wish"));
   assert.ok(events.has("before_agent_start"));
   assert.ok(events.has("agent_before_settle"));
+  assert.ok(events.has("session_start"), "重启后要能恢复状态栏");
 });
 
 test("愿望 -> 解释 -> 外部证据 => held，且账本落盘", async () => {
@@ -548,5 +549,33 @@ test("wish_explain 不传 wishId 也绑当前愿望，且不会一提出就 stal
   assert.match(out, /判定：held/, "有 rc=0 的外部证据就该 held");
   assert.match(out, /in    h_/, "解释要出现在账本里，不能显示「解释：无」");
   assert.ok(Math.max(...out.split("\n").map((r) => width(r))) <= 80, "渲染行宽不能超 80 列");
+});
+
+
+test("wish_deliver：判定不是 held 就拒；held 才交付并把 mode 清掉", async () => {
+  const { run, tools, store, cwd, notes } = await cmdCtx();
+  const ctx = { cwd, hasUI: true, sessionManager: { getBranch: () => store }, ui: { notify: (m) => notes.push(String(m)), setStatus: () => {} } };
+  const call = (name, input) => tools.get(name).execute("c-" + name, input, null, null, ctx);
+
+  await run("帮我把桌面上散落的一次性脚本归档");
+  // 还没有任何证据 -> unresolved，交付必须被拒
+  const rejected = await call("wish_deliver", { summary: "我觉得做完了" });
+  assert.equal(rejected.isError, true, "自报完成要被拒");
+  assert.match(rejected.details.reason, /unresolved/);
+
+  const ex = await call("wish_explain", { text: "一次性清理：桌面上的临时脚本归档。", about: "scope", value: "desktop" });
+  const hid = String(ex.content?.[0]?.text ?? "").match(/h_[a-z0-9]+/)?.[0];
+  await call("wish_evidence", { explanationId: hid, kind: "self-report", command: "我说做完了", rc: 0 });
+  const stillRejected = await call("wish_deliver", { summary: "只有自报" });
+  assert.equal(stillRejected.isError, true, "自报不算证据");
+
+  await call("wish_evidence", { explanationId: hid, kind: "external", command: "ls ~/Desktop | wc -l", rc: 0, artifact: "12" });
+  const ok = await call("wish_deliver", { summary: "已归档 12 项（ls ~/Desktop | wc -l → 12）" });
+  assert.equal(ok.isError, undefined, "held 后可以交付：" + JSON.stringify(ok).slice(0, 200));
+  assert.equal(ok.details.delivered, true);
+
+  // 交付后 mode 清掉，再交付要被拒
+  const again = await call("wish_deliver", { summary: "再交一次" });
+  assert.equal(again.isError, true, "交付过一次就该收场");
 });
 

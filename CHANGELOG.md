@@ -1,5 +1,24 @@
 # 变更记录
 
+## 0.5.0 — 对齐 pi-goal：补交付裁决工具
+
+遍历 pi-goal 的机制逐条对照，量出来的差：
+
+| 项 | pi-goal | 我们（改前） |
+| --- | --- | --- |
+| 显式裁决工具 | `goal_complete` / `goal_blocked` / `goal_wait`（源码出现 28 处） | 0 处——只有 `wish_status`，收场靠自然语言 |
+| 生命周期 hook | 16 个 | 2 个（`before_agent_start` 注入、`agent_before_settle` 续跑） |
+
+改：
+
+- **新增 `wish_deliver`**，对应 `goal_complete`。核心照搬它「不满足前置条件就拒」的结构，但前置条件换成我们的语义：**引擎判定 `held` 才放行**。判定是 `unresolved` 时调用直接拒（`isError`），理由是当前判定与计数；自报完成没有入口。通过后写 `deliver` 事件（含 held 解释 id 与交付说明）并把 mode 清成 cleared，第二次调用会被拒。
+- **`wishId` 防旧轮次**：`goal_complete` 用 goal_id 挡住过期调用，同理 `wish_deliver` 传了不匹配的 id 就拒。
+- **新增 `session_start` hook**：重启 pi 之后把状态栏接上，否则一直是空的，看着像扩展没加载。
+- **没抄的 hook**：pi-goal 那 16 个里有相当一部分是它自身复杂度带来的（settings 面板、compaction、model_select、tool_call 预算拦截）。我们的 2 个各司其职，为对齐计数而硬塞 hook 只会增加维护面，所以不抄——这是设计差异，不是缺口。
+- **愿望 id 出现在账本上**：之前当前愿望不显示 id，提解释时只能抓到一个历史愿望的 id 绑上去，于是出现「判定 held 但界面写解释：无」。现在当前愿望带 id 显示，绑到别的愿望上的解释也会单独点名，不再静默丢弃。
+
+测试 39 项：新增 `wish_deliver` 的拒绝/放行路径（自报被拒、自报+外部证据才放行、交付后不可重复交付）。
+
 ## 0.4.2 — 修「用了 /wish 不开始」
 
 根因：开工消息用了 `deliverAs: "followUp"`。followUp 的语义是「排在当前这一轮后面」，而命令 handler 跑完时已经没有轮次可等，消息就躺在队列里不动。不传 `deliverAs` 才会真的起一轮。
