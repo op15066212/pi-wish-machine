@@ -1,6 +1,6 @@
 {
   "name": "pi-wish-machine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Wishes are utterances to be explained — a defeasible wish ledger for pi with ASPIC+ argumentation (Arg2P)",
   "type": "module",
   "keywords": [
@@ -20,7 +20,8 @@
     "README.md",
     "LICENSE",
     "TIMELINE.md",
-    "AGENTS.md"
+    "AGENTS.md",
+    "CHANGELOG.md"
   ],
   "pi": {
     "extensions": [
