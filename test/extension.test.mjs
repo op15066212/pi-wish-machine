@@ -11,8 +11,11 @@ import { read } from "../lib/ledger.mjs";
 // 账本现在按会话隔离：<agentDir>/pi-wish/sessions/<会话哈希>/state.jsonl。
 // 测试的 ctx 没有 sessionManager，走 cwd 兜底，所以用同样的规则算路径。
 function eventsOf(store) {
-  const last = store.at(-1);
-  return last?.data?.events ?? [];
+  // store 里还可能有 kickoff 这类非状态条目：只认最后一条 wish-state。
+  for (let i = store.length - 1; i >= 0; i -= 1) {
+    if (store[i].customType === "wish-state") return store[i].data?.events ?? [];
+  }
+  return [];
 }
 
 function ledgerPath(cwd) {
@@ -31,6 +34,7 @@ async function load() {
   const store = [];
   const pi = {
     appendEntry: (customType, data) => store.push({ type: "custom", customType, data }),
+    sendUserMessage: (text) => store.push({ type: "prompt", customType: "kickoff", data: { text } }),
     registerTool: (t) => tools.set(t.name, t),
     registerCommand: (n, c) => commands.set(n, c),
     on: (e, h) => events.set(e, h),
@@ -189,7 +193,7 @@ async function cmdCtx() {
 test("命令族：开始 -> 追加更正 -> 暂停/恢复 -> 清除", async () => {
   const { run, notes, cwd, store } = await cmdCtx();
   await run("帮我把桌面整理一下");
-  assert.match(notes.at(-1), /已开始愿望/);
+  assert.match(notes.at(-1), /已开始 · 「帮我把桌面整理一下」/);
 
   const ledger = eventsOf(store);
   const first = ledger.find((e) => e.kind === "wish").payload;
@@ -472,5 +476,64 @@ test("每条状态都带会话哈希，且不同会话哈希不同", async () =>
   await tools.get("wish_record").execute("1", { raw: "带哈希的愿望" }, null, null, ctx);
   const entry = store.at(-1);
   assert.match(String(entry.data.session), /^[0-9a-f]{16}$/);
+});
+
+
+test("/wish 直接替换当前愿望：旧的标为被替换，不参与判定", async () => {
+  const { run, notes, cwd, store } = await cmdCtx();
+  await run("第一个愿望");
+  const first = eventsOf(store).find((e) => e.kind === "wish").payload;
+  await run("第二个愿望");
+  const wishes = eventsOf(store).filter((e) => e.kind === "wish").map((e) => e.payload);
+  assert.equal(wishes.length, 2, "两条原话都留在账本");
+  assert.equal(wishes[1].replaces, first.rootId, "新的记下替换了谁");
+
+  await run("status");
+  const out = notes.at(-1);
+  assert.match(out, /已被替换的愿望：「第一个愿望」（被 w_/);
+  assert.match(out, /\| 第二个愿望/, "当前只展开新的");
+  assert.doesNotMatch(out.split("已被替换")[0], /第一个愿望/, "旧的不在当前段里");
+});
+
+
+// 终端里中文占 2 列：按列宽算，而不是按字符数。
+const width = (s) => [...String(s)].reduce((n, ch) => n + (/[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/.test(ch) ? 2 : 1), 0);
+
+test("界面不溢出：状态栏与账本每行都在 80 列以内", async () => {
+  const { run, notes, store } = await cmdCtx();
+  // 故意用一句很长的原话，外加几条解释。
+  await run("帮我把桌面上散落的所有一次性脚本和临时导出全部整理归档，并把重复的删掉，再顺手看看全盘其他 AI 工作区是不是也一样乱");
+  for (let i = 0; i < 3; i += 1) {
+    await run("amend 还有一条补充说明：" + i);
+  }
+  await run("status");
+  const out = notes.at(-1);
+  const rows = out.split("\n");
+  const worst = rows.map((r) => width(r)).reduce((a, b) => Math.max(a, b), 0);
+  assert.ok(worst <= 80, "最宽一行 " + worst + " 列超过 80：" + rows.find((r) => width(r) === worst));
+
+  // 状态栏与 brief 也按列宽收口（纯函数直接验）。
+  const mod = await jiti.import("../.pi/extensions/wish-machine/index.ts");
+  assert.equal(mod.displayWidth("中文"), 4, "中文按 2 列");
+  assert.ok(mod.displayWidth(mod.brief("中".repeat(50), 20)) <= 20, "brief 不超过给的上限列宽");
+  assert.ok(mod.displayWidth(mod.brief("abc中".repeat(20), 13)) <= 13);
+});
+
+
+test("wish_explain 不传 wishId 也绑当前愿望，且不会一提出就 stale", async () => {
+  const { run, tools, store, cwd, notes } = await cmdCtx();
+  const ctx = { cwd, hasUI: true, sessionManager: { getBranch: () => store }, ui: { notify: (m) => notes.push(String(m)), setStatus: () => {} } };
+  await run("帮我把桌面上散落的一次性脚本归档，重复的删掉");
+  const ex = await tools.get("wish_explain").execute("c1", { text: "一次性清理：临时脚本归档、重复项删掉。", about: "scope", value: "desktop" }, null, null, ctx);
+  const hid = String(ex.content?.[0]?.text ?? "").match(/h_[a-z0-9]+/)?.[0];
+  assert.ok(hid, "解释要拿到 id");
+  await tools.get("wish_evidence").execute("c2", { explanationId: hid, kind: "external", command: "ls ~/Desktop | wc -l", rc: 0, artifact: "桌面清单 12 项" }, null, null, ctx);
+
+  await run("status");
+  const out = notes.at(-1);
+  assert.doesNotMatch(out, /stale/, "刚提出的解释不该立刻 stale");
+  assert.match(out, /判定：held/, "有 rc=0 的外部证据就该 held");
+  assert.match(out, /in    h_/, "解释要出现在账本里，不能显示「解释：无」");
+  assert.ok(Math.max(...out.split("\n").map((r) => width(r))) <= 80, "渲染行宽不能超 80 列");
 });
 

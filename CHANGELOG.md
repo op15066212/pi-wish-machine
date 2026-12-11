@@ -1,5 +1,20 @@
 # 变更记录
 
+## 0.4.1 — 界面收口；两个账本可见性 bug
+
+- **界面按列宽收口**：中文按 2 列计算（`displayWidth`），原话、解释、已废止行都走 `brief()` 截断。账本整屏最宽行从 120 列降到 73 列，固定宽终端不再折行糊成一片。原话全文仍逐字存在账本里，只是界面截断并注明「原文 N 列，界面已截断」。
+- **状态栏去重**：原来是「held · held 1」，现在是「held 1」；并前置愿望摘要，一眼知道在看哪个愿望。
+- **通知只一行**：`/wish` 登记后只提示「已开始 · 「原话前 24 列」」，不再把下一步流程整段塞进通知（流程写在注入提示词里）。
+- **修 bug（解释一提出就 stale）**：`currentHashes` 按 `rootId` 建索引，而 `wish_explain` 用 `wishId` 去取，取不到就把 `basedOn` 记成 null，于是任何解释刚提出就被判 stale，判定永远 unresolved。现在两种 id 都能解析到同一版原文。
+- **修 bug（解释看不见）**：`wish_explain` 的 `wishId` 改为可选，缺省自动绑定当前活跃愿望；否则会落一条谁也看不到的孤立解释，界面显示「解释：无」而判定却是 held。
+
+## 0.4.0 — 登记完就开工；/wish 直接替换；模型主动登记
+
+- **开工**：`/wish <原话>` 登记后用 `pi.sendUserMessage(prompt, { deliverAs: "followUp" })` 立刻推动流程（pi-goal 启动/续跑用的同一个入口），不再等用户催第二句。
+- **替换**：`/wish` 像 `/goal` 一样直接替换当前愿望。旧的留在账本里，标成「已被 <新 id> 替换」，不再参与判定。
+- **主动登记**：注入提示词写明——用户在对话里直接说出愿望，模型自己调 `wish_record`；后面补一句/改口，自己判断后调 `wish_amend`（只加条件不带 supersedes，改主意才带）。不需要用户打命令。
+- 新增测试：`/wish` 替换语义、kickoff 消息。
+
 ## 0.3.0 — 状态改存会话 entry
 
 - 存储换成会话 entry：`pi.appendEntry("wish-state", { session, events })`，读取走 `ctx.sessionManager.getBranch()`。不再落项目文件，不再自己算哈希目录（删掉了 `lib/session.mjs`）。

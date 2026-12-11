@@ -34,14 +34,39 @@ function nthWish(state, n) {
 // 没愿望就返回 undefined，调用方据此把状态栏清掉。
 export const STATUS_KEY = "wish";
 
+// 界面上只放短句：账本里存全文，显示按列宽截断。
+// 按列宽而不是字符数——中文占 2 列，按字符算会在终端里宽一倍、撑爆一行。
+const WIDE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/;
+
+export function displayWidth(text) {
+  let w = 0;
+  for (const ch of String(text ?? "")) w += WIDE.test(ch) ? 2 : 1;
+  return w;
+}
+
+export function brief(text, maxCols = 40) {
+  const s = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  let out = "";
+  let w = 0;
+  for (const ch of s) {
+    const c = WIDE.test(ch) ? 2 : 1;
+    if (w + c > maxCols - 1) return out + "…";
+    out += ch;
+    w += c;
+  }
+  return out;
+}
+
 export function statusLine(ctx, pi) {
   const { state, verdict } = snapshot(ctx, pi);
   const mode = currentMode(loadEvents(pi, ctx));
   if (!mode || !state.wishes.length) return undefined;
-  const parts = ["愿望 " + mode.mode];
-  parts.push(verdict.verdict);
-  if (verdict.held.length) parts.push("held " + verdict.held.length);
-  if (verdict.undecided.length) parts.push("und " + verdict.undecided.length);
+  const head = state.wishes.filter((w) => (w.rootId ?? w.id) === mode.rootId).at(-1);
+  const parts = ["愿望·" + brief(head?.raw ?? "", 14), mode.mode];
+  // 判定词与计数合并成一个 token，避免出现「held · held 1」这种重复。
+  const n = verdict.held.length || verdict.undecided.length;
+  parts.push(n ? verdict.verdict + " " + n : verdict.verdict);
   if (verdict.stale?.length) parts.push("stale " + verdict.stale.length);
   if (mode.tokenBudget) parts.push(mode.tokenBudget + "t");
   parts.push("轮 " + (mode.turns ?? 0));
@@ -66,10 +91,16 @@ function render(ctx, pi) {
   for (const [rootId, ws] of groups) {
     const { pure, revoked } = pureWish(ws);
     lines.push("愿望（逐字原话，共 " + ws.length + " 句；生效 " + pure.length + " 句）：");
-    pure.forEach((w, i) => lines.push("  [" + (i + 1) + "] " + w.raw));
-    for (const w of revoked) lines.push("  × 已废止：" + w.raw + (w.corrects ? "（被之后的话取代）" : ""));
+    // 账本行按 60 字截断：原话全文仍逐字存在 events 里，界面只防止撑爆。
+    pure.forEach((w, i) => lines.push("  [" + (i + 1) + "] " + brief(w.raw, 60)));
+    for (const w of revoked) lines.push("  × 已废止：" + brief(w.raw, 60) + (w.corrects ? "（被之后的话取代）" : ""));
     lines.push("求解用原文（唯一）：");
-    for (const line of resolveText(pure).split("\n")) lines.push("  | " + line);
+    // 求解原文按列宽截断：全文逐字在 events 里，界面一行不越过 80 列。
+    const solved = resolveText(pure);
+    for (const line of solved.split("\n")) lines.push("  | " + brief(line, 74));
+    if (displayWidth(solved) > 74 || solved.includes("\n")) {
+      lines.push("  （原文 " + displayWidth(solved) + " 列，界面已截断；账本里是逐字全文）");
+    }
     const exs = state.explanations.filter((x) => x.wishId === rootId || ws.some((w) => w.id === x.wishId));
     if (!exs.length) {
       lines.push("  解释：无 —— 未消解，先提出候选解释，不要直接动手。");
@@ -96,7 +127,16 @@ function render(ctx, pi) {
     }
   }
   lines.push("判定：" + verdict.verdict + "（held " + verdict.held.length + " / undecided " + verdict.undecided.length + "）");
-  if (history.length) lines.push("历史愿望（不参与当前判定）：" + history.join("、"));
+  if (history.length) {
+    // 新 /wish 会替换当前愿望（和 /goal 一样）：旧的就标成被哪一版替换，而不是笼统的「历史」。
+    const parts = history.map((rootId) => {
+      const ws = state.wishes.filter((w) => (w.rootId ?? w.id) === rootId);
+      const byWhom = state.wishes.find((w) => w.replaces === rootId);
+      const label = ws[0]?.raw ?? rootId;
+      return "「" + label + "」" + (byWhom ? "（被 " + byWhom.id + " 替换）" : "");
+    });
+    lines.push("已被替换的愿望：" + parts.join("、"));
+  }
   lines.push("账本：" + chain.count + " 条" + (chain.ok ? "，哈希链自检通过" : "，哈希链断开在第 " + chain.at + " 条"));
   return lines.join("\n");
 }
@@ -146,6 +186,21 @@ export default function wishMachine(pi: ExtensionAPI) {
       const say = (t, level = "info") => {
         if (ctx.hasUI) ctx.ui.notify(t, level);
         refreshStatus();
+      };
+
+      // 开工消息：告诉模型「已经登记了，别再登记一遍」，然后把流程推下去。
+      // 用 pi.sendUserMessage——这是 pi-goal 启动/续跑用的同一个入口，不自造循环。
+      const kickoff = (wish) => {
+        const prompt = [
+          "[wish-machine] 愿望已登记：" + wish.id + "。不要重新登记它，也不要改写原话。",
+          "原话：「" + wish.raw + "」",
+          "",
+          "现在按愿望流程走：",
+          "1 用 wish_explain 提 2-3 条候选解释（同一 about 用不同 value 表示互斥）；",
+          "2 对每条解释用 wish_evidence 记外部证据：命令 + 退出码 + 产物，rc=0 才算支持，自报不算；",
+          "3 wish_status 看判定：held 才交付那条解释的产物；ambiguous 把岔口抛回用户；unresolved 继续取证。",
+        ].join("\n");
+        void pi.sendUserMessage(prompt, { deliverAs: "followUp" });
       };
 
       // 追加一句原话：relation=refines 只是补充，supersedes 则废止 corrects 指向的那句。
@@ -250,7 +305,7 @@ export default function wishMachine(pi: ExtensionAPI) {
           if (!body) {
             say(
               effective.length
-                ? "用法：/wish drop <第几条>\n" + effective.map((c, i) => "  [" + (i + 1) + "] " + c.raw).join("\n")
+                ? "用法：/wish drop <第几条>\n" + effective.map((c, i) => "  [" + (i + 1) + "] " + brief(c.raw, 40)).join("\n")
                 : "没有生效的约束。",
               "warn",
             );
@@ -316,14 +371,16 @@ export default function wishMachine(pi: ExtensionAPI) {
             return;
           }
           const id = newId("w");
-          const wish = { id, rootId: id, raw, at: new Date().toISOString() };
+          // 与 /goal 同一个语义：新愿望直接替换当前愿望；旧的留在账本里、标成被替换，不再参与判定。
+          const replacesRoot = mode.rootId && mode.rootId !== id ? mode.rootId : null;
+          const wish = { id, rootId: id, raw, replaces: replacesRoot, at: new Date().toISOString() };
           appendEvent(pi, ctx, "wish", wish);
           setMode({ mode: MODES.ACTIVE, wishId: wish.id, rootId: wish.rootId, tokenBudget: budget, turns: 0 });
-          say(
-            "已开始愿望 " + wish.id + "：「" + raw + "」" + (budget ? "（预算 " + budget + "）" : "") +
-              "\n下一步：wish_explain 提候选解释 → wish_evidence 记外部证据（命令+rc+产物）。",
-            "info",
-          );
+          // 通知只放一行摘要：全文在账本里，用 /wish status 看。
+          const replaced = wish.replaces ? "（替换了上一版）" : "";
+          say("已开始 · 「" + brief(raw, 24) + "」" + replaced + (budget ? " · 预算 " + budget : ""));
+          // 照 pi-goal 的 kickoff：登记完立刻开工，不等用户再催一句。
+          kickoff(wish);
         }
       }
     },
@@ -351,23 +408,29 @@ export default function wishMachine(pi: ExtensionAPI) {
     description:
       "Add one candidate explanation for a wish. An explanation IS a proposition: it has a truth value, it can be supported by evidence and refuted by better evidence. Use the same 'about' slot with different 'value' for explanations that cannot both hold.",
     parameters: Type.Object({
-      wishId: Type.String({ description: "The wish this explanation is for." }),
+      // 不给就绑当前活跃愿望：省得调用方漏传，产出一条谁也看不见的孤立解释。
+      wishId: Type.Optional(Type.String({ description: "The wish this explanation is for. Omit to attach it to the current active wish." })),
       text: Type.String({ description: "What this explanation claims the wish means, in one sentence." }),
       about: Type.Optional(Type.String({ description: "The unknown slot this explanation fills, e.g. target-dir." })),
       value: Type.Optional(Type.String({ description: "The value this explanation gives that slot, e.g. desktop." })),
       predicts: Type.Optional(Type.String({ description: "What observable result would show this explanation is right." })),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      const hashes = currentHashes(reduce(loadEvents(pi, ctx)).wishes);
+      const state0 = reduce(loadEvents(pi, ctx));
+      const hashes = currentHashes(state0.wishes);
+      const wid = params.wishId ?? currentMode(loadEvents(pi, ctx))?.wishId ?? null;
+      // currentHashes 按 rootId 建索引；wishId 可能是某一版 id，也可能是 rootId，两种都要能取到。
+      const owner = state0.wishes.find((w) => w.id === wid) ?? state0.wishes.find((w) => (w.rootId ?? w.id) === wid);
+      const hashKey = owner?.rootId ?? owner?.id ?? wid;
       const ex = {
         id: newId("h"),
-        wishId: params.wishId,
+        wishId: wid,
         text: params.text,
         about: params.about ?? null,
         value: params.value ?? null,
         predicts: params.predicts ?? null,
         // 记下这条解释是基于哪一版求解原文提出的；原文一变它就 stale。
-        basedOn: hashes.get(params.wishId) ?? null,
+        basedOn: hashKey ? hashes.get(hashKey) ?? null : null,
         at: new Date().toISOString(),
       };
       appendEvent(pi, ctx, "explanation", ex);
