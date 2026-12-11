@@ -7,7 +7,7 @@
 实测（真实 pi 运行时，同一仓库）：
 
 | 方式 | 结果 |
-|---|---|
+| --- | --- |
 | 默认（不传 deliverAs） | 起一轮：system → user → assistant → toolResult |
 | `steer` | 起一轮：有 assistant |
 | `followUp` | 消息进队列，模型始终不动（超时） |
