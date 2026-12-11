@@ -96,6 +96,19 @@ test("愿望 -> 解释 -> 外部证据 => held，且账本落盘", async () => {
   assert.match(text, /哈希链自检通过/);
 });
 
+test("不给 wishId 的解释自动绑到当前愿望：status 里看得见，且原文一变会 stale（tool-only 流程）", async () => {
+  const { tools, store } = await load();
+  const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")), store);
+  const w = await tools.get("wish_record").execute("1", { raw: "整理桌面" }, null, null, ctx);
+  // 模型走 tool-only 流程时不会传 wishId：注入提示词也没让它传。
+  const h = await tools.get("wish_explain").execute("2", { text: "按类型归到文件夹" }, null, null, ctx);
+  assert.equal(h.details.explanation.wishId, w.details.wish.id, "解释不能是孤立节点（wishId=null）");
+  assert.ok(h.details.explanation.basedOn, "解释必须记下基于哪一版原文，否则永远变不成 stale");
+  const s = await tools.get("wish_status").execute("3", {}, null, null, ctx);
+  assert.match(s.content[0].text, new RegExp(h.details.explanation.id), "status 里必须列出这条解释");
+  assert.doesNotMatch(s.content[0].text, /解释：无/);
+});
+
 test("自报证据不构成支持：判定仍是 unresolved", async () => {
   const { tools, store } = await load();
   const ctx = ctxFor(mkdtempSync(join(tmpdir(), "wish-ext-")), store);

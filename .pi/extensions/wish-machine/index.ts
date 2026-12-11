@@ -200,7 +200,10 @@ export default function wishMachine(pi: ExtensionAPI) {
           "2 对每条解释用 wish_evidence 记外部证据：命令 + 退出码 + 产物，rc=0 才算支持，自报不算；",
           "3 wish_status 看判定：held 才交付那条解释的产物；ambiguous 把岔口抛回用户；unresolved 继续取证。",
         ].join("\n");
-        void pi.sendUserMessage(prompt, { deliverAs: "followUp" });
+        // 关键：不要传 deliverAs: "followUp"。followUp 是「排在当前这一轮后面」，
+        // 命令 handler 跑完时已经没有轮次可等了，消息只会躺着不动——这正是「用了 /wish 不开始」的原因。
+        // 不传 deliverAs 才会真的起一轮。
+        Promise.resolve(pi.sendUserMessage(prompt)).catch(() => {});
       };
 
       // 追加一句原话：relation=refines 只是补充，supersedes 则废止 corrects 指向的那句。
@@ -418,7 +421,10 @@ export default function wishMachine(pi: ExtensionAPI) {
     async execute(_id, params, _signal, _onUpdate, ctx) {
       const state0 = reduce(loadEvents(pi, ctx));
       const hashes = currentHashes(state0.wishes);
-      const wid = params.wishId ?? currentMode(loadEvents(pi, ctx))?.wishId ?? null;
+      // 没有 mode（没走 /wish，模型直接调工具）时退化为最近一个愿望，与 render 的兜底一致；
+      // 否则解释会挂成 wishId=null 的孤立节点：status 里看不见，也永远变不成 stale。
+      const wid =
+        params.wishId ?? currentMode(loadEvents(pi, ctx))?.wishId ?? state0.wishes.at(-1)?.id ?? null;
       // currentHashes 按 rootId 建索引；wishId 可能是某一版 id，也可能是 rootId，两种都要能取到。
       const owner = state0.wishes.find((w) => w.id === wid) ?? state0.wishes.find((w) => (w.rootId ?? w.id) === wid);
       const hashKey = owner?.rootId ?? owner?.id ?? wid;
