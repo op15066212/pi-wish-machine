@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { append, read, verify } from "../../../lib/ledger.mjs";
 import { currentHashes, judge, pureWish, reduce, resolveText, resolveHash } from "../../../lib/wish.mjs";
 import { addConstraint, constraintBlock, effectiveConstraints } from "../../../lib/constraint.mjs";
-import { currentMode } from "../../../lib/mode.mjs";
+import { MODES, currentMode } from "../../../lib/mode.mjs";
 import { loadSettings } from "../../../lib/config.mjs";
 import { DEFINITION, TOOL_GUIDE, stateBlock } from "../../../lib/prompt.mjs";
 import { randomUUID } from "node:crypto";
@@ -107,7 +107,7 @@ export default function wishMachine(pi: ExtensionAPI) {
       const body = tail.join(" ").trim();
       const events0 = read(file);
       const state = reduce(events0);
-      const mode = currentMode(events0) ?? { mode: "idle" };
+      const mode = currentMode(events0) ?? { mode: MODES.IDLE };
 
       const setMode = (next) => {
         append(file, "mode", { ...next, at: new Date().toISOString() });
@@ -130,7 +130,7 @@ export default function wishMachine(pi: ExtensionAPI) {
         };
         append(file, "wish", wish);
         setMode({
-          mode: "active",
+          mode: MODES.ACTIVE,
           wishId: wish.id,
           rootId: wish.rootId,
           tokenBudget: tokens(args) ?? mode.tokenBudget,
@@ -161,28 +161,28 @@ export default function wishMachine(pi: ExtensionAPI) {
         }
         case "pause":
         case "off": {
-          if (mode.mode !== "active") {
+          if (mode.mode !== MODES.ACTIVE) {
             say("当前没有进行中的愿望（模式：" + mode.mode + "）。", "warn");
             return;
           }
-          setMode({ mode: "paused", wishId: mode.wishId, rootId: mode.rootId, tokenBudget: mode.tokenBudget, turns: mode.turns ?? 0 });
+          setMode({ mode: MODES.PAUSED, wishId: mode.wishId, rootId: mode.rootId, tokenBudget: mode.tokenBudget, turns: mode.turns ?? 0 });
           say("已暂停：" + mode.wishId + "。账本保留，/wish resume 继续。", "info");
           return;
         }
         case "resume":
         case "on": {
-          if (mode.mode !== "paused") {
+          if (mode.mode !== MODES.PAUSED) {
             say("没有可恢复的愿望（模式：" + mode.mode + "）。", "warn");
             return;
           }
           // 恢复算新的一段：续跑轮数清零，否则一旦到过上限，之后每次恢复都会立刻又到上限。
-          setMode({ mode: "active", wishId: mode.wishId, rootId: mode.rootId, tokenBudget: mode.tokenBudget, turns: 0 });
+          setMode({ mode: MODES.ACTIVE, wishId: mode.wishId, rootId: mode.rootId, tokenBudget: mode.tokenBudget, turns: 0 });
           say("已恢复：" + mode.wishId + "（续跑轮数从 0 重新算）。", "info");
           return;
         }
         case "clear":
         case "stop": {
-          setMode({ mode: "cleared", wishId: mode.wishId ?? null, rootId: mode.rootId ?? null });
+          setMode({ mode: MODES.CLEARED, wishId: mode.wishId ?? null, rootId: mode.rootId ?? null });
           say("已清除当前愿望与待续跑。账本仍保留，可用 /wish status 查历史。", "info");
           return;
         }
@@ -249,7 +249,7 @@ export default function wishMachine(pi: ExtensionAPI) {
             say("用法：/wish amend [--tokens N] <补充或更正的原话>", "warn");
             return;
           }
-          if (mode.mode === "idle" || mode.mode === "cleared") {
+          if (mode.mode === MODES.IDLE || mode.mode === MODES.CLEARED) {
             say("没有可承接的愿望，先 /wish <原话>。", "warn");
             return;
           }
@@ -262,7 +262,7 @@ export default function wishMachine(pi: ExtensionAPI) {
           const id = newId("w");
           const wish = { id, rootId: id, raw, at: new Date().toISOString() };
           append(file, "wish", wish);
-          setMode({ mode: "active", wishId: wish.id, rootId: wish.rootId, tokenBudget: budget, turns: 0 });
+          setMode({ mode: MODES.ACTIVE, wishId: wish.id, rootId: wish.rootId, tokenBudget: budget, turns: 0 });
           say(
             "已开始愿望 " + wish.id + "：「" + raw + "」" + (budget ? "（预算 " + budget + "）" : "") +
               "\n下一步：wish_explain 提候选解释 → wish_evidence 记外部证据（命令+rc+产物）。",
@@ -436,7 +436,7 @@ export default function wishMachine(pi: ExtensionAPI) {
       };
       append(file, "wish", wish);
       append(file, "mode", {
-        mode: "active",
+        mode: MODES.ACTIVE,
         wishId: id,
         rootId: activeRoot,
         tokenBudget: currentMode(read(file))?.tokenBudget,
@@ -532,7 +532,7 @@ export default function wishMachine(pi: ExtensionAPI) {
     const events = read(stateFile(ctx.cwd));
     const mode = currentMode(events);
     // 只有 active 才续跑：paused / cleared / 从未开始，一律不动。
-    if (!mode || mode.mode !== "active") return undefined;
+    if (!mode || mode.mode !== MODES.ACTIVE) return undefined;
     if (verdict.verdict === "held") return undefined;
     const { settings } = loadSettings(getAgentDir());
     const limits = settings.continuationLimits;
@@ -551,7 +551,7 @@ export default function wishMachine(pi: ExtensionAPI) {
       at: new Date().toISOString(),
     });
     if (limits.noProgressTurns !== null && stallCount >= limits.noProgressTurns) {
-      append(stateFile(ctx.cwd), "mode", { mode: "paused", wishId: mode.wishId, tokenBudget: mode.tokenBudget, turns, at: new Date().toISOString() });
+      append(stateFile(ctx.cwd), "mode", { mode: MODES.PAUSED, wishId: mode.wishId, tokenBudget: mode.tokenBudget, turns, at: new Date().toISOString() });
       return undefined;
     }
     append(stateFile(ctx.cwd), "mode", { ...mode, turns: turns + 1, at: new Date().toISOString() });

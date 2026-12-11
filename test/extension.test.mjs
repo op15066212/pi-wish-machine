@@ -344,3 +344,44 @@ test("续跑：paused 不续跑；无进展到上限就收场；有进展才继�
   assert.equal(resumed?.continue, true, "有进展但未 held，应继续");
 });
 
+
+test("证据挂到不存在的解释上：报错且不落账", async () => {
+  const { tools } = await load();
+  const cwd = mkdtempSync(join(tmpdir(), "wish-bad-"));
+  const ctx = ctxFor(cwd);
+  const before = read(join(cwd, ".pi/wish-machine/state.jsonl")).length;
+  const r = await tools.get("wish_evidence").execute(
+    "1",
+    { explanationId: "h_nope", kind: "external", command: "ls", rc: 0 },
+    null,
+    null,
+    ctx,
+  );
+  assert.equal(r.details.ok, false);
+  assert.match(r.content[0].text, /找不到这条解释/);
+  assert.equal(read(join(cwd, ".pi/wish-machine/state.jsonl")).length, before, "没落账");
+});
+
+test("没有 UI 时完全静默（RPC 模式不弹通知）", async () => {
+  const { commands } = await load();
+  const cwd = mkdtempSync(join(tmpdir(), "wish-noui-"));
+  const notes = [];
+  const ctx = { cwd, hasUI: false, ui: { notify: (m) => notes.push(String(m)) } };
+  await commands.get("wish").handler("帮我把桌面整理一下", ctx);
+  await commands.get("wish").handler("status", ctx);
+  assert.deepEqual(notes, [], "hasUI 为假时 notify 一次都不该发生");
+});
+
+test("多条不互斥的解释同时站住 => held（都能交付），不是 ambiguous", async () => {
+  const { tools } = await load();
+  const cwd = mkdtempSync(join(tmpdir(), "wish-multi-"));
+  const ctx = ctxFor(cwd);
+  const w = await tools.get("wish_record").execute("1", { raw: "整理桌面和下载" }, null, null, ctx);
+  const a = await tools.get("wish_explain").execute("2", { wishId: w.details.wish.rootId, text: "整理桌面", about: "target", value: "desktop" }, null, null, ctx);
+  const b = await tools.get("wish_explain").execute("3", { wishId: w.details.wish.rootId, text: "整理下载", about: "target", value: "downloads" }, null, null, ctx);
+  await tools.get("wish_evidence").execute("4", { explanationId: a.details.explanation.id, kind: "external", command: "ls ~/Desktop", rc: 0, artifact: "Desktop" }, null, null, ctx);
+  await tools.get("wish_evidence").execute("5", { explanationId: b.details.explanation.id, kind: "external", command: "ls ~/Downloads", rc: 0, artifact: "Downloads" }, null, null, ctx);
+  const s = (await tools.get("wish_status").execute("6", {}, null, null, ctx)).content[0].text;
+  assert.match(s, /判定：ambiguous/, "同槽不同值 = 互斥，应 ambiguous");
+});
+

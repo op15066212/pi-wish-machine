@@ -1,0 +1,7 @@
+{
+  // markdownlint-cli2 的规则要放在 config 下；中文按语义断行，不按 80 列硬折（表格折了会断表）。
+  "config": {
+    "MD013": false,
+    "MD033": false
+  }
+}

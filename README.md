@@ -85,8 +85,10 @@ wish_status           → 读账本 → judge() → held / ambiguous / unresolve
 | `lib/constraint.mjs` | 约束层：用户随口说的「别动 C 盘」这类话，全局存、也可废止 |
 | `lib/prompt.mjs` | 注入提示词正本 |
 | `lib/config.mjs` | `~/.pi/agent/pi-wish.json` 的读写与默认值 |
+| `lib/mode.mjs` | 模式常量（idle/active/paused/cleared）与当前模式读取 |
 | `<cwd>/.pi/wish-machine/state.jsonl` | 每个项目的愿望账本 |
 | `~/.pi/agent/pi-wish/constraints.jsonl` | 全局约束账本 |
+
 ## 安装
 
 ```sh
@@ -176,7 +178,7 @@ session.prompt("/wish 帮我把桌面整理一下")
 
 ## 配置
 
-与 pi-goal 的 pi-goal.json 同构，放在 agent 目录：C:\\Users\\<you>\\.pi\\agent\\pi-wish.json。没有这个文件就用默认值；写坏了不崩，报 invalid 并继续用默认值。
+与 pi-goal 的 `pi-goal.json` 同构，放在 pi 的 agent 目录（Windows：`%USERPROFILE%\.pi\agent\pi-wish.json`）。没有这个文件就用默认值；写坏了不崩，报 `invalid` 并继续用默认值。
 
 ```json
 {
@@ -257,6 +259,7 @@ tests 15   pass 15   fail 0
 | 标准 Dung extension（preferred / stable） | 只有 Arg2P 给的 grounded 式标签 | 更精细的语义没算 |
 | npm 发布 | 只能本地路径安装 | `pi install npm:pi-wish-machine` 现在会失败 |
 | 多会话共享账本 | 账本按 cwd 落在 `.pi/wish-machine/state.jsonl` | 换目录就看不到旧愿望 |
+| token 预算 | `/wish --tokens N` 只记进 mode，不计量也不中断 | 预算到点不会自动停；要靠 `automaticTurns` 兜底 |
 
 ## 复用声明
 
