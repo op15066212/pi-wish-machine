@@ -2,3 +2,7 @@ node_modules/
 .pi/wish-machine/
 *.log
 .DS_Store
+full-report.json
+full-report.html
+full-report.png
+tmp-*.mjs

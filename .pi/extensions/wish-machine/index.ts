@@ -198,17 +198,43 @@ export default function wishMachine(pi: ExtensionAPI) {
           return;
         }
         case "drop": {
+          const { effective } = effectiveConstraints(getAgentDir());
           if (!body) {
-            say("用法：/wish drop <约束id>", "warn");
+            say(
+              effective.length
+                ? "用法：/wish drop <第几条>\n" + effective.map((c, i) => "  [" + (i + 1) + "] " + c.raw).join("\n")
+                : "没有生效的约束。",
+              "warn",
+            );
             return;
           }
-          addConstraint(getAgentDir(), { id: newId("c"), raw: "废止 " + body, relation: "supersedes", corrects: body });
-          say("已废止约束 " + body + "（记录保留，可查）");
+          // 用户说编号（[1] [2]），也接受原文片段；不接受内部 id。
+          const key = body.trim();
+          const asIndex = Number(key);
+          const target =
+            Number.isInteger(asIndex) && asIndex >= 1
+              ? effective[asIndex - 1] ?? null
+              : effective.find((c) => c.raw.includes(key)) ?? null;
+          if (!target) {
+            say("没有找到这条约束：" + key + "。用 /wish keeps 看编号。", "warn");
+            return;
+          }
+          addConstraint(getAgentDir(), {
+            id: newId("c"),
+            raw: "废止：" + target.raw,
+            relation: "supersedes",
+            corrects: target.id,
+          });
+          say("已废止约束「" + target.raw + "」（记录保留，可查）");
           return;
         }
         case "keeps": {
           const { effective } = effectiveConstraints(getAgentDir());
-          say(effective.length ? effective.map((c) => c.id + "  " + c.raw).join("\n") : "没有生效的约束。");
+          say(
+            effective.length
+              ? effective.map((c, i) => "[" + (i + 1) + "] " + c.raw).join("\n")
+              : "没有生效的约束。用 /wish keep <一句> 记一条。",
+          );
           return;
         }
         // amend：只是补充，旧话继续生效。
@@ -222,7 +248,7 @@ export default function wishMachine(pi: ExtensionAPI) {
             say("没有可承接的愿望，先 /wish <原话>。", "warn");
             return;
           }
-          addWish({ raw: body, relation: "refines", corrects: mode.wishId ?? null });
+          addWish({ raw: body, relation: "refines", corrects: mode.wishId ?? null, note: "已追加补充" });
           return;
         }
         default: {
