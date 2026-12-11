@@ -18,7 +18,9 @@
     "lib/",
     "skills/",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "TIMELINE.md",
+    "AGENTS.md"
   ],
   "pi": {
     "extensions": [
