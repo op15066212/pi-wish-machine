@@ -32,6 +32,24 @@ function nthWish(state, n) {
   return pure[idx - 1] ?? null;
 }
 
+// 状态栏一行（pi-goal 的 Statusline 用法）：模式 · 判定 · 轮数 · 预算。
+// 没愿望就返回 undefined，调用方据此把状态栏清掉。
+export const STATUS_KEY = "wish";
+
+export function statusLine(cwd) {
+  const { state, verdict } = snapshot(cwd);
+  const mode = currentMode(read(stateFile(cwd)));
+  if (!mode || !state.wishes.length) return undefined;
+  const parts = ["愿望 " + mode.mode];
+  parts.push(verdict.verdict);
+  if (verdict.held.length) parts.push("held " + verdict.held.length);
+  if (verdict.undecided.length) parts.push("und " + verdict.undecided.length);
+  if (verdict.stale?.length) parts.push("stale " + verdict.stale.length);
+  if (mode.tokenBudget) parts.push(mode.tokenBudget + "t");
+  parts.push("轮 " + (mode.turns ?? 0));
+  return parts.join(" · ");
+}
+
 function render(cwd) {
   const { events, state, verdict, chain } = snapshot(cwd);
   if (!state.wishes.length) return "还没有愿望。用 /wish <原话> 登记一条。";
@@ -98,23 +116,39 @@ export default function wishMachine(pi: ExtensionAPI) {
     description: "管理当前愿望：/wish [status|amend|pause|off|resume|on|clear|stop] [--tokens N] [原话]",
     handler: async (args, ctx) => {
       const file = stateFile(ctx.cwd);
-      const tokens = (s) => {
-        const m = /--tokens\s+(\d+)/.exec(s);
-        return m ? Number(m[1]) : undefined;
+      // 参数规则对齐 pi-goal：--tokens 必须在原话之前，支持 100k / 1.5m；
+      // 原话只 trim 两端，内部的引号、换行、空格原样保留；上限 4000 字符。
+      const parseBudget = (s) => {
+        const m = /--tokens\s+([0-9]+(?:\.[0-9]+)?)([km])?\b/i.exec(s);
+        if (!m) return undefined;
+        const n = Number(m[1]) * (m[2] ? (m[2].toLowerCase() === "k" ? 1000 : 1_000_000) : 1);
+        return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
       };
-      const rest = String(args ?? "").replace(/--tokens\s+\d+/g, "").trim();
+      const raw0 = String(args ?? "");
+      const budget0 = parseBudget(raw0);
+      const rest = raw0.replace(/--tokens\s+[0-9]+(?:\.[0-9]+)?[km]?\b/i, "").trim();
       const [head, ...tail] = rest.split(/\s+/);
       const body = tail.join(" ").trim();
+      const rawEdge = String(args ?? "").replace(/--tokens\s+[0-9]+(?:\.[0-9]+)?[km]?\b/i, "").trim();
+      const WISH_MAX = 4000;
+      const tooLong = (s) => s.length > WISH_MAX;
       const events0 = read(file);
       const state = reduce(events0);
       const mode = currentMode(events0) ?? { mode: MODES.IDLE };
 
       const setMode = (next) => {
         append(file, "mode", { ...next, at: new Date().toISOString() });
+        refreshStatus();
       };
-      // 只在有 TUI 时提示；RPC / print 模式完全静默，不弹任何东西打扰使用者。
+      // 只在有 TUI 时提示与刷状态栏；RPC / print 模式完全静默，不弹任何东西打扰使用者。
+      const refreshStatus = () => {
+        if (!ctx.hasUI) return;
+        // 宿主版本可能没有状态栏 API：有就刷，没有就当没有。
+        if (typeof ctx.ui?.setStatus === 'function') ctx.ui.setStatus(STATUS_KEY, statusLine(ctx.cwd) ?? undefined);
+      };
       const say = (t, level = "info") => {
         if (ctx.hasUI) ctx.ui.notify(t, level);
+        refreshStatus();
       };
 
       // 追加一句原话：relation=refines 只是补充，supersedes 则废止 corrects 指向的那句。
@@ -133,7 +167,7 @@ export default function wishMachine(pi: ExtensionAPI) {
           mode: MODES.ACTIVE,
           wishId: wish.id,
           rootId: wish.rootId,
-          tokenBudget: tokens(args) ?? mode.tokenBudget,
+          tokenBudget: budget0 ?? mode.tokenBudget,
           turns: mode.turns ?? 0,
         });
         if (note) say(note + " " + id + "（所有原话都保留在账本里）。", "info");
@@ -150,6 +184,10 @@ export default function wishMachine(pi: ExtensionAPI) {
 
       switch (head) {
         case "status": {
+          if (body) {
+            say("status 不接受参数：" + body + "。要看愿望用 /wish，要改原话用 /wish amend。", "warn");
+            return;
+          }
           // 同时 notify（TUI）与 return（RPC / print 模式拿得到文本）。
           const text =
             render(ctx.cwd) +
@@ -161,6 +199,10 @@ export default function wishMachine(pi: ExtensionAPI) {
         }
         case "pause":
         case "off": {
+          if (body) {
+            say("pause 不接受参数。", "warn");
+            return;
+          }
           if (mode.mode !== MODES.ACTIVE) {
             say("当前没有进行中的愿望（模式：" + mode.mode + "）。", "warn");
             return;
@@ -171,6 +213,10 @@ export default function wishMachine(pi: ExtensionAPI) {
         }
         case "resume":
         case "on": {
+          if (body) {
+            say("resume 不接受参数。", "warn");
+            return;
+          }
           if (mode.mode !== MODES.PAUSED) {
             say("没有可恢复的愿望（模式：" + mode.mode + "）。", "warn");
             return;
@@ -182,6 +228,10 @@ export default function wishMachine(pi: ExtensionAPI) {
         }
         case "clear":
         case "stop": {
+          if (body) {
+            say("clear / stop 不接受参数（清的是当前愿望，不是别的在跑的东西）。", "warn");
+            return;
+          }
           setMode({ mode: MODES.CLEARED, wishId: mode.wishId ?? null, rootId: mode.rootId ?? null });
           say("已清除当前愿望与待续跑。账本仍保留，可用 /wish status 查历史。", "info");
           return;
@@ -253,12 +303,21 @@ export default function wishMachine(pi: ExtensionAPI) {
             say("没有可承接的愿望，先 /wish <原话>。", "warn");
             return;
           }
+          if (tooLong(body)) {
+            say("补充 " + body.length + " 字，超过 " + WISH_MAX + " 字上限。", "warn");
+            return;
+          }
           addWish({ raw: body, relation: "refines", corrects: mode.wishId ?? null, note: "已追加补充" });
           return;
         }
         default: {
           const raw = rest;
-          const budget = tokens(args);
+          const budget = budget0;
+          // 原话就是「待解释的证据」，所以只 trim 两端，里面怎么写的就怎么存。
+          if (tooLong(raw)) {
+            say("原话 " + raw.length + " 字，超过 " + WISH_MAX + " 字上限。长内容请写进文件，愿望里只留一句指向它。", "warn");
+            return;
+          }
           const id = newId("w");
           const wish = { id, rootId: id, raw, at: new Date().toISOString() };
           append(file, "wish", wish);

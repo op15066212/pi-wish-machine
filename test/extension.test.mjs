@@ -26,7 +26,7 @@ async function load() {
 
 function ctxFor(cwd) {
   const notes = [];
-  return { cwd, hasUI: true, ui: { notify: (m) => notes.push(m) }, notes };
+  return { cwd, hasUI: true, ui: { notify: (m) => notes.push(m), setStatus: () => {} }, notes };
 }
 
 test("扩展注册了全部工具、命令与两个事件钩子", async () => {
@@ -159,7 +159,7 @@ async function cmdCtx() {
   const { commands } = await load();
   const cwd = mkdtempSync(join(tmpdir(), "wish-cmd-"));
   const notes = [];
-  const ctx = { cwd, hasUI: true, ui: { notify: (m) => notes.push(String(m)) } };
+  const ctx = { cwd, hasUI: true, ui: { notify: (m) => notes.push(String(m)), setStatus: () => {} } };
   const run = (args) => commands.get("wish").handler(args, ctx);
   return { run, notes, cwd };
 }
@@ -220,7 +220,7 @@ test("追加默认只是补充：两句都生效，求解原文是两句拼接",
 test("改口：模型用 wish_amend 指定取代哪句（用户只说自然语言）", async () => {
   const { run, notes, cwd } = await cmdCtx();
   const { tools } = await load();
-  const ctx = { cwd, hasUI: true, ui: { notify: () => {} } };
+  const ctx = { cwd, hasUI: true, ui: { notify: () => {}, setStatus: () => {} } };
 
   await run("整理桌面");
   // 用户补一句自然语言；模型判断这是改口，于是传 supersedes: "1"（账本里显示的编号）
@@ -239,7 +239,7 @@ test("改口：模型用 wish_amend 指定取代哪句（用户只说自然语�
 test("改口也可以按原文片段指定，不用记编号", async () => {
   const { run, cwd } = await cmdCtx();
   const { tools } = await load();
-  const ctx = { cwd, hasUI: true, ui: { notify: () => {} } };
+  const ctx = { cwd, hasUI: true, ui: { notify: () => {}, setStatus: () => {} } };
   await run("整理桌面");
   const am = await tools.get("wish_amend").execute("1", { raw: "只动图片", supersedes: "整理桌面" }, null, null, ctx);
   assert.equal(am.details.wish.relation, "supersedes");
@@ -253,7 +253,7 @@ test("改口也可以按原文片段指定，不用记编号", async () => {
 test("原文一变，基于旧原文的解释变 stale，判定回退（不删解释）", async () => {
   const { run, cwd } = await cmdCtx();
   const { tools } = await load();
-  const ctx = { cwd, hasUI: true, ui: { notify: () => {} } };
+  const ctx = { cwd, hasUI: true, ui: { notify: () => {}, setStatus: () => {} } };
 
   await run("整理桌面");
   const w = read(join(cwd, ".pi/wish-machine/state.jsonl")).find((e) => e.kind === "wish").payload;
@@ -280,7 +280,7 @@ test("原文一变，基于旧原文的解释变 stale，判定回退（不删�
 test("stale 的解释可以 wish_confirm 重新确认，回到 held；不改历史", async () => {
   const { run, cwd } = await cmdCtx();
   const { tools } = await load();
-  const ctx = { cwd, hasUI: true, ui: { notify: () => {} } };
+  const ctx = { cwd, hasUI: true, ui: { notify: () => {}, setStatus: () => {} } };
 
   await run("整理桌面");
   const w = read(join(cwd, ".pi/wish-machine/state.jsonl")).find((e) => e.kind === "wish").payload;
@@ -314,7 +314,7 @@ test("stale 的解释可以 wish_confirm 重新确认，回到 held；不改历�
 test("续跑：paused 不续跑；无进展到上限就收场；有进展才继续", async () => {
   const { run, cwd } = await cmdCtx();
   const { tools, events } = await load();
-  const ctx = { cwd, hasUI: true, ui: { notify: () => {} } };
+  const ctx = { cwd, hasUI: true, ui: { notify: () => {}, setStatus: () => {} } };
   const settle = events.get("agent_before_settle");
 
   await run("整理桌面");
@@ -366,7 +366,7 @@ test("没有 UI 时完全静默（RPC 模式不弹通知）", async () => {
   const { commands } = await load();
   const cwd = mkdtempSync(join(tmpdir(), "wish-noui-"));
   const notes = [];
-  const ctx = { cwd, hasUI: false, ui: { notify: (m) => notes.push(String(m)) } };
+  const ctx = { cwd, hasUI: false, ui: { notify: (m) => notes.push(String(m)), setStatus: () => {} } };
   await commands.get("wish").handler("帮我把桌面整理一下", ctx);
   await commands.get("wish").handler("status", ctx);
   assert.deepEqual(notes, [], "hasUI 为假时 notify 一次都不该发生");
@@ -383,5 +383,44 @@ test("多条不互斥的解释同时站住 => held（都能交付），不是 am
   await tools.get("wish_evidence").execute("5", { explanationId: b.details.explanation.id, kind: "external", command: "ls ~/Downloads", rc: 0, artifact: "Downloads" }, null, null, ctx);
   const s = (await tools.get("wish_status").execute("6", {}, null, null, ctx)).content[0].text;
   assert.match(s, /判定：ambiguous/, "同槽不同值 = 互斥，应 ambiguous");
+});
+
+
+test("--tokens 支持 100k / 1.5m 写法，且必须在原话之前", async () => {
+  const { run, cwd } = await cmdCtx();
+  await run("--tokens 100k 整理桌面");
+  const mode = read(join(cwd, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "mode").at(-1);
+  assert.equal(mode.payload.tokenBudget, 100000);
+
+  const { run: run2, cwd: cwd2 } = await cmdCtx();
+  await run2("--tokens 1.5m 整理桌面");
+  const mode2 = read(join(cwd2, ".pi/wish-machine/state.jsonl")).filter((e) => e.kind === "mode").at(-1);
+  assert.equal(mode2.payload.tokenBudget, 1500000);
+});
+
+test("原话只 trim 两端，内部换行与引号原样保存", async () => {
+  const { run, cwd } = await cmdCtx();
+  await run('   他说"别动 C 盘"，然后停了   ');
+  const w = read(join(cwd, ".pi/wish-machine/state.jsonl")).find((e) => e.kind === "wish").payload;
+  assert.equal(w.raw, '他说"别动 C 盘"，然后停了');
+});
+
+test("原话超过 4000 字被拒，不落账", async () => {
+  const { run, notes, cwd } = await cmdCtx();
+  const before = read(join(cwd, ".pi/wish-machine/state.jsonl")).length;
+  await run("x".repeat(4001));
+  assert.match(notes.at(-1), /超过 4000 字上限/);
+  assert.equal(read(join(cwd, ".pi/wish-machine/state.jsonl")).length, before);
+});
+
+test("状态类命令拒绝尾随参数", async () => {
+  const { run, notes } = await cmdCtx();
+  await run("整理桌面");
+  await run("status 顺便改一下");
+  assert.match(notes.at(-1), /status 不接受参数/);
+  await run("pause now");
+  assert.match(notes.at(-1), /pause 不接受参数/);
+  await run("clear everything");
+  assert.match(notes.at(-1), /不接受参数/);
 });
 
