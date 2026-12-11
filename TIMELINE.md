@@ -58,6 +58,21 @@
 | 把 `explanation.text` 送进 ASPIC+ 当命题 | 会让中文句子进 Prolog 语法；现在只送 id 派生的符号，文本只存账本 |
 | 自动判断「这句是补充还是改口」 | 语义判断交给模型（`wish_amend` 的 `supersedes`），代码不猜 |
 
+## 五、前驱仓的审查结果（2026-12-11）
+
+审查不只看了本仓。前两个前驱仓也逐文件过了一遍，都修了：
+
+| 仓 | 问题 | 修法 | commit |
+| --- | --- | --- | --- |
+| `pi-wish-three-layer` | `meta` 愿望永不撤回 —— 与「所有话都可废止」直接冲突 | 取消豁免，与普通愿望同一套规则；改掉固化旧结论的测试并留痕 | `e88c92e` |
+| `pi-wish-three-layer` | 规则抛错被当成「未命中」，静默放行 | 改成第三种结果 `unknown`（未验证） | `e88c92e` |
+| `pi-wish-three-layer` | `hasWitness` 只认退出码 0/1 | 放宽到任意非负整数 | `e88c92e` |
+| `pi-wish-three-layer` | `deadLetter.supersededBy` 恒为 null | 填本次被谁替代 | `e88c92e` |
+| `pi-wish-commit` | `conflicts` 缺字段时 `.includes` 直接抛错（实测复现） | 归一成空数组 | `52a2449` |
+| `pi-wish-commit` | `cost` 缺失被当 0，静默放行超预算愿望 | 显式 `?? 0` 并写进理由 | `52a2449` |
+
+两仓测试现状：`pi-wish-three-layer` 26/26、`pi-wish-commit` 11/11。
+
 ## 五、复跑这些数字
 
 ```sh
