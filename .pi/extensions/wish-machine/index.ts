@@ -16,8 +16,25 @@ function snapshot(ctx, pi) {
   const events = loadEvents(pi, ctx);
   const chain = verifyEvents(events);
   const state = reduce(events);
-  const verdict = judge(state);
-  return { events, chain, state, verdict };
+  const rootId = currentMode(events)?.rootId ?? state.wishes.at(-1)?.rootId ?? state.wishes.at(-1)?.id;
+  // Keep history for display, never for a different wish's inference or delivery.
+  const wishes = state.wishes.filter((w) => (w.rootId ?? w.id) === rootId);
+  const ids = new Set(wishes.map((w) => w.id));
+  const explanations = state.explanations.filter((ex) => ids.has(ex.wishId));
+  const owners = new Set(explanations.map((ex) => ex.id));
+  const belongs = (entry) => owners.has(entry.explanationId);
+  const scoped = { wishes, explanations, evidence: state.evidence.filter(belongs), confirmations: state.confirmations.filter(belongs) };
+  return { events, chain, state, scoped, rootId, verdict: judge(scoped) };
+}
+
+function recordWish(pi, ctx, raw, tokenBudget = 0) {
+  const id = newId("w");
+  const at = new Date().toISOString();
+  const replaces = currentMode(loadEvents(pi, ctx))?.rootId ?? null;
+  const wish = { id, rootId: id, raw, replaces, at };
+  appendEvent(pi, ctx, "wish", wish);
+  appendEvent(pi, ctx, "mode", { mode: MODES.ACTIVE, wishId: id, rootId: id, tokenBudget, turns: 0, at });
+  return wish;
 }
 
 // 用编号而不是 id：账本里显示 [1] [2]，命令里就说 1、2——没人记得住 w_a1b2c3d4。
@@ -74,12 +91,19 @@ export function statusLine(ctx, pi) {
 }
 
 function render(ctx, pi) {
-  const { events, state, verdict, chain } = snapshot(ctx, pi);
+  const { events, state, verdict, chain, scoped, rootId: active } = snapshot(ctx, pi);
   if (!state.wishes.length) return "还没有愿望。用 /wish <原话> 登记一条。";
   const lines = [];
   // 只详细展开「当前活跃愿望」；历史愿望各占一行，避免账本越看越长。
-  // 没有 mode（例如只用工具登记、没走 /wish）时，退化为「最近一个愿望」当活跃的。
-  const active = currentMode(events)?.rootId ?? state.wishes.at(-1)?.rootId ?? null;
+  const rows = new Map(verdict.rows.map((row) => [row.id, row]));
+  const stale = new Set(verdict.stale?.map((ex) => ex.id));
+  const evidenceById = new Map(scoped.evidence.map((ev) => [ev.id, ev]));
+  const unsupported = new Map();
+  for (const ev of scoped.evidence) {
+    if (ev.kind === "external" && ev.rc === 0) continue;
+    if (!unsupported.has(ev.explanationId)) unsupported.set(ev.explanationId, []);
+    unsupported.get(ev.explanationId).push(ev);
+  }
   const groups = new Map();
   for (const w of state.wishes) {
     const key = w.rootId ?? w.id;
@@ -102,29 +126,25 @@ function render(ctx, pi) {
     if (displayWidth(solved) > 74 || solved.includes("\n")) {
       lines.push("  （原文 " + displayWidth(solved) + " 列，界面已截断；账本里是逐字全文）");
     }
-    const exs = state.explanations.filter((x) => x.wishId === rootId || ws.some((w) => w.id === x.wishId));
-    // 绑到别的愿望上的解释不能静默丢掉：单独说一句，否则会出现「判定 held 但解释：无」。
-    const stray = state.explanations.filter((x) => !exs.includes(x) && !x.retracted);
+    const exs = scoped.explanations;
     if (!exs.length) {
       lines.push("  解释：无 —— 未消解，先提出候选解释，不要直接动手。");
-      if (stray.length) lines.push("  注意：有 " + stray.length + " 条解释绑在别的愿望上，用 wish_explain 带本愿望 id 重提。");
+      if (state.explanations.length) lines.push("  注意：有 " + state.explanations.length + " 条解释绑在别的愿望上，不参与当前判定。");
       continue;
     }
     for (const ex of exs) {
-      const row = verdict.rows.find((r) => r.id === ex.id);
-      const isStale = (verdict.stale ?? []).some((s) => s.id === ex.id);
+      const row = rows.get(ex.id);
+      const isStale = stale.has(ex.id);
       const label = isStale ? "stale" : (row?.label ?? "none");
       lines.push("  " + label.padEnd(5) + " " + ex.id + "  " + brief(ex.text, 58) + (isStale ? "（原文已变，需重新确认）" : ""));
       for (const evId of row?.evidence ?? []) {
-        const ev = state.evidence.find((x) => x.id === evId);
+        const ev = evidenceById.get(evId);
         if (!ev) continue;
         lines.push(
           "        证据 " + ev.id + "  $" + ev.command + "  rc=" + ev.rc + (ev.artifact ? "  产物 " + ev.artifact : "  产物（未记）"),
         );
       }
-      const selfReported = state.evidence.filter(
-        (x) => x.explanationId === ex.id && !(x.kind === "external" && x.rc === 0),
-      );
+      const selfReported = unsupported.get(ex.id) ?? [];
       for (const ev of selfReported) {
         lines.push("        不算支持 " + ev.id + "  " + (ev.kind === "self-report" ? "自报" : "rc=" + ev.rc));
       }
@@ -377,12 +397,8 @@ export default function wishMachine(pi: ExtensionAPI) {
             say("原话 " + raw.length + " 字，超过 " + WISH_MAX + " 字上限。长内容请写进文件，愿望里只留一句指向它。", "warn");
             return;
           }
-          const id = newId("w");
-          // 与 /goal 同一个语义：新愿望直接替换当前愿望；旧的留在账本里、标成被替换，不再参与判定。
-          const replacesRoot = mode.rootId && mode.rootId !== id ? mode.rootId : null;
-          const wish = { id, rootId: id, raw, replaces: replacesRoot, at: new Date().toISOString() };
-          appendEvent(pi, ctx, "wish", wish);
-          setMode({ mode: MODES.ACTIVE, wishId: wish.id, rootId: wish.rootId, tokenBudget: budget, turns: 0 });
+          const wish = recordWish(pi, ctx, raw, budget);
+          refreshStatus();
           // 通知只放一行摘要：全文在账本里，用 /wish status 看。
           const replaced = wish.replaces ? "（替换了上一版）" : "";
           say("已开始 · 「" + brief(raw, 24) + "」" + replaced + (budget ? " · 预算 " + budget : ""));
@@ -402,9 +418,7 @@ export default function wishMachine(pi: ExtensionAPI) {
       raw: Type.String({ description: "The user's words, verbatim. Do not paraphrase or summarize." }),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      const id = newId("w");
-      const wish = { id, rootId: params.rootId ?? id, raw: params.raw, at: new Date().toISOString() };
-      appendEvent(pi, ctx, "wish", wish);
+      const wish = recordWish(pi, ctx, params.raw);
       return { content: [{ type: "text", text: "已登记 " + wish.id }], details: { wish } };
     },
   });

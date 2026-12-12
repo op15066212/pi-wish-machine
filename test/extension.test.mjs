@@ -579,3 +579,29 @@ test("wish_deliver：判定不是 held 就拒；held 才交付并把 mode 清掉
   assert.equal(again.isError, true, "交付过一次就该收场");
 });
 
+
+for (const via of ["command", "tool"]) {
+  test("root isolation: " + via, async () => {
+    const { run, tools, store, cwd } = await cmdCtx();
+    const ctx = ctxFor(cwd, store);
+    const call = (name, input = {}) => tools.get(name).execute(name, input, null, null, ctx);
+    const record = (raw) => via === "command" ? run(raw) : call("wish_record", { raw });
+    const support = async (text) => {
+      const result = await call("wish_explain", { text });
+      const id = result.content[0].text.match(/h_[a-z0-9]+/)[0];
+      await call("wish_evidence", { explanationId: id, command: "node -v", rc: 0, kind: "external", artifact: text });
+      return id;
+    };
+    await record("first");
+    await support("old");
+    await record("second");
+    const status = (await call("wish_status")).content[0].text;
+    assert.match(status, /first/);
+    assert.match(status, /unresolved/);
+    assert.equal((await call("wish_deliver", { summary: "premature" })).isError, true);
+    const fresh = await support("new");
+    const ok = await call("wish_deliver", { summary: "new only" });
+    assert.equal(ok.details.delivered, true);
+    assert.deepEqual(eventsOf(store).find((e) => e.kind === "deliver").payload.held, [fresh]);
+  });
+}
